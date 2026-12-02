@@ -80,4 +80,36 @@ std::vector<std::pair<int, int>> frontier_candidates(
   return out;
 }
 
+std::vector<std::pair<double, double>> plan_targets(
+  const Map2D5 & map, const std::vector<uint8_t> & standable,
+  std::pair<double, double> start, std::pair<double, double> goal,
+  const FrontierParams & p, int attempts)
+{
+  const auto [gx, gy] = goal;
+  const auto [rg, cg] = map.world_to_grid(gx, gy);
+  const bool goal_standable = standable[static_cast<size_t>(rg) * map.cols() + cg];
+  const bool lidar_map = !map.landable_mask().empty();
+
+  std::vector<std::pair<double, double>> targets;
+  if (goal_standable || !lidar_map) {
+    targets.emplace_back(gx, gy);
+  }
+  if (lidar_map) {
+    for (const auto & [r, c] : frontier_candidates(map, standable, start, goal, p)) {
+      if (static_cast<int>(targets.size()) >= (goal_standable ? 1 : 0) + attempts) {
+        break;
+      }
+      const auto xy = map.grid_to_world(r, c);
+      bool apart = true;
+      for (const auto & t : targets) {
+        apart = apart && std::hypot(t.first - xy.first, t.second - xy.second) >= 0.5;
+      }
+      if (apart && !(r == rg && c == cg)) {
+        targets.push_back(xy);
+      }
+    }
+  }
+  return targets;
+}
+
 }  // namespace ballistic

@@ -186,6 +186,10 @@ class hopcopter(Node):
         self.path_id = None                 # header stamp [s] of the accepted id=400 marker
         self._delete_time = None            # wall time of a DELETE not yet followed by an ADD
         self.delete_timeout = 0.5           # [s] drop the path if no ADD follows a DELETE
+        # A marker waits for its HopPlan (same stamp), which says whether it is a splice of the
+        # current path (docs/faster_replanning_plan_v2.md): (stamp, points, wall time)
+        self._pending_marker = None
+        self.pair_timeout = 0.3             # [s] take a marker as a new path if no HopPlan comes
         self.min_fall_time = 0.15           # [s] a touchdown sooner after the apex is a false trigger
         self._apex_abs_time = -math.inf     # Abs_time of the latest apex
         self._touchdown_since_decision = True
@@ -694,19 +698,14 @@ class hopcopter(Node):
 
                 # Require more than 1 point to treat it as a trajectory
                 if len(msg.points) > 1:
-                    # Identify the path in the decision log by the marker's stamp
-                    self.path_id = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
                     # Each point's z is the planner's target apex for the hop that lands on it.
-                    # The tracker syncs to the path at the next steering apex, from where that
-                    # flight lands, so points behind the robot need no filtering here.
-                    self.tracker.set_path([(p.x, p.y, p.z) for p in msg.points])
+                    # It is taken with its HopPlan (same stamp, usually here first), which says
+                    # whether it continues the current path (_adopt_path).
+                    stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
                     self._delete_time = None
-                    # Its HopPlan carries the same stamp; it usually arrives first
-                    self.path_plan = None
-                    if self.hop_plan is not None:
-                        self.hop_plan_callback(self.hop_plan)
-                    self.get_logger().info(
-                        "New path: " + " -> ".join(f"({p.x:.2f}, {p.y:.2f})" for p in msg.points))
+                    self._pending_marker = (stamp, [(p.x, p.y, p.z) for p in msg.points],
+                                            time.time())
+                    self._try_adopt()
                 else:
                     # Ignore single-point goal messages on id==400 as well
                     self.get_logger().info(f"Ignoring single-point goal message (id={msg.id})")
@@ -724,9 +723,51 @@ class hopcopter(Node):
         except Exception as e:
             self.get_logger().error(f"Error in trajectory_callback: {e}")
 
+    def _try_adopt(self, force=False):
+        """Take the pending marker once its HopPlan is here (or, with force, without it)."""
+        if self._pending_marker is None:
+            return
+        stamp, points, _ = self._pending_marker
+        plan = self.hop_plan
+        if plan is not None:
+            plan_stamp = plan.header.stamp.sec + plan.header.stamp.nanosec * 1e-9
+            if abs(plan_stamp - stamp) >= 1e-6:
+                plan = None
+        if plan is None and not force:
+            return
+        self._pending_marker = None
+        self._adopt_path(stamp, points, plan)
+
+    def _adopt_path(self, stamp, points, plan):
+        """A new path. A splice (HopPlan base_path_id) keeps the current path's waypoints up to
+        its splice_index, so the tracker keeps its place on the path and the robot flies on
+        without a re-sync; one that comes after the robot committed past that point is refused,
+        and the robot keeps the path it flies (the planner sees that in /hopcopter/apex_decision).
+        Any other path: the tracker syncs to it at the next steering apex, from where that
+        flight lands, so points behind the robot need no filtering here."""
+        if plan is not None and plan.base_path_id > 0.0:
+            if not self.tracker.splice(points):
+                self.get_logger().warn(
+                    f"Splice at waypoint {plan.splice_index} came too late (the robot is committed "
+                    f"to waypoint {self.tracker.land}); keeping the current path")
+                return
+            self.get_logger().info(
+                f"Spliced path at waypoint {plan.splice_index}: "
+                + " -> ".join(f"({x:.2f}, {y:.2f})" for x, y, _ in points[plan.splice_index:]))
+        else:
+            self.tracker.set_path(points)
+            self.get_logger().info(
+                "New path: " + " -> ".join(f"({x:.2f}, {y:.2f})" for x, y, _ in points))
+        # Identify the path in the decision log by the marker's stamp
+        self.path_id = stamp
+        self.path_plan = None
+        if self.hop_plan is not None:
+            self.hop_plan_callback(self.hop_plan)
+
     def hop_plan_callback(self, msg: HopPlan) -> None:
         """Keep the latest HopPlan, and attach it to the current path when the stamps match."""
         self.hop_plan = msg
+        self._try_adopt()
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if (self.path_id is not None and abs(stamp - self.path_id) < 1e-6
                 and len(msg.hops) == len(self.tracker.path) - 1):
@@ -1109,6 +1150,11 @@ class hopcopter(Node):
         if self.desired_x is None:  # First time initialization
             self.desired_x, self.desired_y = self.pos_x, self.pos_y
             self.tracker.hold_xy = (self.pos_x, self.pos_y)
+
+        # A marker whose HopPlan never came: take it as a new path
+        if (self._pending_marker is not None
+                and time.time() - self._pending_marker[2] > self.pair_timeout):
+            self._try_adopt(force=True)
 
         # A DELETE with no new path after it: drop the path and hop in place
         if self._delete_time is not None and time.time() - self._delete_time > self.delete_timeout:

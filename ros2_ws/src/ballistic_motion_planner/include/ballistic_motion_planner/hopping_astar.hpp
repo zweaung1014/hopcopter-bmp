@@ -18,8 +18,10 @@
 // least-injection angle (banking). Off, the port runs unchanged.
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -30,6 +32,16 @@
 
 namespace ballistic
 {
+
+// The arrival into the start of a search that starts on the move (replanning on the move,
+// docs/faster_replanning_plan_v2.md): the planned hop into it. Exact, as the hop tables
+// carry it: landing speed v_g, its horizontal part v_h, and the heading.
+struct StartArrival
+{
+  double v_g = 0.0;
+  double v_h = 0.0;
+  double heading = 0.0;
+};
 
 struct PlannerParams
 {
@@ -93,6 +105,14 @@ struct PlannerParams
   double k2 = 2.469;                     // stance model, as hopcopter.py builds it
   double tau_max = 20.0 * M_PI / 180.0;  // landing tilt cap (D4)
   int bank_bins = 4;
+  // momentum_aware: threads that evaluate an expansion's candidate hops. Only the speed
+  // changes: each expansion's hops are merged in the serial order, so the search, its
+  // tie-breaking and its plan are the same for any count.
+  int threads = 1;
+  // momentum_aware: A*'s heuristic also counts each hop's least energy cost
+  // (energy_bound_pairs()), not only the distance. Admissible and consistent, so the plan is
+  // the same; the search expands fewer states (docs/faster_planning.md, E1).
+  bool energy_heuristic = false;
 };
 
 // The robot this repo flies: the node's defaults. PlannerParams' own defaults
@@ -101,6 +121,12 @@ PlannerParams robot_params();
 
 // Arrival speed the search seeds the start with.
 double seed_landing_speed(const PlannerParams & p);
+
+// The momentum search's (kappa, c) pairs: every hop it can generate, from an arrival at a
+// speed in [v_lo, v_hi], costs at least kappa X + c Z (docs/faster_planning.md, E1).
+// Computed from p once per parameter set (~20 ms) and cached.
+std::vector<std::pair<double, double>> energy_bound_pairs(
+  const PlannerParams & p, double v_lo, double v_hi);
 
 // Port of config.py's import-time asserts. Each guards a silent
 // plan-returns-nothing failure; throws std::runtime_error with the reason.
@@ -126,6 +152,8 @@ struct Hop
   double beta = 0.0;       // descent angle at the landing, rad below horizontal
 };
 
+class WorkerPool;  // hopping_astar.cpp
+
 class HoppingAStarPlanner
 {
 public:
@@ -138,6 +166,17 @@ public:
   // entry per edge. Read the takeoff angle from there — never re-derive it
   // from the endpoints (it depends on the whole path leading up to the hop).
   std::optional<std::vector<std::pair<double, double>>> plan();
+
+  // momentum_aware only; call before plan(). Start on the move, arriving as `a`: the
+  // start's speed bin, its first hop's landing tilt and path_stances()[0] follow from it.
+  // Unset, the start hops in place (a vertical arrival), as always. Nothing else changes:
+  // the same targets, costs, heuristic and stop at the goal.
+  void set_start_arrival(const StartArrival & a);
+  // momentum_aware only: plan() gives up (nullopt, cancelled() true) soon after *flag turns
+  // true. Replanning on the move cancels a search whose result can no longer be used, so the
+  // worker is free for the next one. Unset or false, nothing changes.
+  void set_cancel(const std::atomic<bool> * flag) {cancel_ = flag;}
+  bool cancelled() const {return cancelled_;}
 
   const std::vector<Hop> & path_hops() const {return path_hops_;}
   // The stances along the path, from its exact headings and descent angles:
@@ -190,8 +229,13 @@ private:
   std::optional<std::vector<std::pair<double, double>>> plan_momentum();
   // arrival: the hop that reached state, or nullptr for the start
   void momentum_neighbors(uint64_t state, const Hop * arrival, std::vector<Neighbor> & out);
+  struct Counts
+  {
+    long edge_checks = 0, edges_accepted = 0, tilt_rejects = 0, push_rejects = 0;
+  };
   std::optional<Interval> momentum_interval(
-    int cur_row, int cur_col, double current_z, int nb_row, int nb_col, double v_g_in);
+    int cur_row, int cur_col, double current_z, int nb_row, int nb_col, double v_g_in,
+    Counts & k) const;
   Vec3 arrival_velocity(const Hop * arrival, double v_g_in) const;
   std::vector<std::pair<double, double>> reconstruct(
     uint64_t state,
@@ -203,6 +247,9 @@ private:
   PlannerParams p_;
   double v_g_initial_;
   std::pair<int, int> start_cell_, goal_cell_;
+  // set_start_arrival: the arrival as the search's states store it (heading, beta)
+  std::optional<Hop> start_hop_;
+  std::optional<StartArrival> start_arrival_;
 
   // Precomputed once per planner, like the Python constructor.
   std::vector<uint8_t> standable_;
@@ -217,7 +264,26 @@ private:
   long n_tilt_rejects_ = 0;
   long n_push_rejects_ = 0;
   bool recheck_failed_ = false;
+  const std::atomic<bool> * cancel_ = nullptr;
+  bool cancelled_ = false;
   double path_cost_ = 0.0;
+
+  // momentum_neighbors' scratch: the expansion's landing cells in the serial order, and
+  // each one's hops (up to 1 + kMaxBankBins), filled in parallel (threads > 1).
+  struct Slot
+  {
+    int n = 0;
+    Neighbor nb[9];
+  };
+  std::vector<std::pair<int, int>> targets_;
+  // for_each_target's dedup: visited_[cell] == mark_ for the cells tried this call
+  mutable std::vector<uint32_t> visited_;
+  // energy_heuristic: the (kappa, c) pairs and the goal's height, set by plan_momentum()
+  std::vector<std::pair<double, double>> energy_pairs_;
+  double goal_z_ = 0.0;
+  mutable uint32_t mark_ = 0;
+  std::vector<Slot> slots_;
+  std::shared_ptr<WorkerPool> pool_;
 };
 
 }  // namespace ballistic

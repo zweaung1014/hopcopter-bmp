@@ -1,5 +1,8 @@
 // Offline check of the momentum_aware planner (stage 3 of
-// docs/follow_planner_plan.md). No ROS graph needed. Plans the node's maps and
+// docs/follow_planner_plan.md). No ROS graph needed. Last, it checks the pieces of
+// FASTER-style replanning (docs/faster_replanning_plan_v2.md): a search from a start on the
+// move, the hand-over timing, and whole replanning steps (run_job) on partial maps and, with
+// --lidar-maps, on mapper_check's maps, each the same plan today's search makes. Plans the node's maps and
 // three reference maps with the node's defaults (robot_params()), and checks
 // every plan:
 //  - every landing's tilt, the stop at the goal included, is within tau_max;
@@ -28,6 +31,7 @@
 #include "ballistic_motion_planner/frontier.hpp"
 #include "ballistic_motion_planner/hopping_astar.hpp"
 #include "ballistic_motion_planner/map2d5.hpp"
+#include "ballistic_motion_planner/replan_core.hpp"
 #include "elevation_map_publisher/scenarios.hpp"
 
 using ballistic::Hop;
@@ -139,11 +143,19 @@ struct Chain
 // (the planned apex and range), alpha_leg = acos(v_h / v_leg), and a push
 // that makes up the planned apex. If the leg alone already reaches the apex,
 // it flies the steep no-push root instead.
-Chain chain(const PlannerParams & p, const std::vector<Hop> & hops, double eta)
+Chain chain(
+  const PlannerParams & p, const std::vector<Hop> & hops, double eta,
+  const ballistic::StartArrival * start = nullptr)
 {
   Chain out;
   double v_arr = ballistic::seed_landing_speed(p);
   ballistic::Vec3 v_in{0.0, 0.0, -1.0};
+  if (start) {
+    // a start on the move (a splice): the planned hop into it
+    v_arr = start->v_g;
+    const double v_z = std::sqrt(std::max(0.0, start->v_g * start->v_g - start->v_h * start->v_h));
+    v_in = {start->v_h * std::cos(start->heading), start->v_h * std::sin(start->heading), -v_z};
+  }
   for (size_t k = 0; k < hops.size(); ++k) {
     const Hop & h = hops[k];
     const double v_leg = std::sqrt(eta) * v_arr;
@@ -333,6 +345,418 @@ LidarPlan plan_on_lidar_map(const Map2D5 & m, const std::string & sc, const Plan
     break;
   }
   return out;
+}
+// ---- FASTER-style replanning (docs/faster_replanning_plan_v2.md) ----
+
+// A LiDAR-style map: cells pred(x, y) selects are unseen, with the bound bound(x, y)
+// (OBSTACLE: none), and the node's standable.* margins.
+template<typename Pred, typename Bound>
+void make_unseen(Map2D5 & m, Pred pred, Bound bound)
+{
+  std::vector<uint8_t> landable(static_cast<size_t>(m.rows()) * m.cols(), 1);
+  for (int r = 0; r < m.rows(); ++r) {
+    for (int c = 0; c < m.cols(); ++c) {
+      const auto [x, y] = m.grid_to_world(r, c);
+      if (pred(x, y)) {
+        landable[static_cast<size_t>(r) * m.cols() + c] = 0;
+        m.at(r, c) = bound(x, y);
+      }
+    }
+  }
+  m.set_landable(std::move(landable), kLidarEdgeMargin, kUnseenMargin, kLidarSteepNoise,
+    kLidarEdgeMinDrop);
+}
+
+// Every landing of plan on measured ground, every stance within the tilt cap, the
+// waypoint heights as the map reads them, and one stance more than hops.
+std::vector<std::string> plan_contract(const Map2D5 & m, const ballistic::Plan & plan,
+  const PlannerParams & p, size_t first_new)
+{
+  std::vector<std::string> fails;
+  if (plan.stances.size() != plan.hops.size() + 1 || plan.path.size() != plan.hops.size() + 1 ||
+    plan.ground.size() != plan.path.size())
+  {
+    fails.push_back("inconsistent plan sizes");
+    return fails;
+  }
+  for (size_t i = std::max<size_t>(1, first_new); i < plan.path.size(); ++i) {
+    const auto [r, c] = m.world_to_grid(plan.path[i].first, plan.path[i].second);
+    if (!m.landable(r, c)) {
+      fails.push_back("waypoint " + std::to_string(i) + " lands on an unseen cell");
+    }
+    if (std::abs(m.at(r, c) - plan.ground[i]) > 1e-9) {
+      fails.push_back("waypoint " + std::to_string(i) + "'s ground is not the map's");
+    }
+  }
+  for (size_t i = first_new; i < plan.stances.size(); ++i) {
+    if (plan.stances[i].tilt > p.tau_max + 1e-9) {
+      fails.push_back("stance " + std::to_string(i) + " tilt " + std::to_string(deg(plan.stances[i].tilt)));
+    }
+  }
+  return fails;
+}
+
+// Today's stop-and-plan search from (sx, sy), as ballistic_planner_node's search() makes
+// it: the first of plan_targets() that the hop A* reaches. Empty: none.
+std::vector<std::pair<double, double>> todays_plan(
+  const Map2D5 & m, double sx, double sy, double gx, double gy, const PlannerParams & p,
+  const ballistic::FrontierParams & frontier, int attempts)
+{
+  const auto standable = m.standable_mask(p.robot_radius, p.side_clearance, p.steep_grade);
+  for (const auto & t : ballistic::plan_targets(m, standable, {sx, sy}, {gx, gy}, frontier, attempts)) {
+    ballistic::HoppingAStarPlanner planner(m, {sx, sy}, t, p);
+    const auto path = planner.plan();
+    if (path && path->size() >= 2) {
+      return *path;
+    }
+  }
+  return {};
+}
+
+void print_job(const ballistic::JobResult & r)
+{
+  static const char * kinds[] = {"plan", "refused", "no whole", "no progress", "cancelled"};
+  std::printf("  run_job: %s (%s), %.0f ms, %ld expansions\n", kinds[static_cast<int>(r.kind)],
+    r.note.c_str(), r.ms, r.expansions);
+  if (r.kind != ballistic::JobResult::Kind::kPlan) {
+    return;
+  }
+  std::printf("  path:");
+  for (size_t i = 0; i < r.plan.path.size(); ++i) {
+    std::printf(" %s(%.2f,%.2f)", static_cast<int>(i) == r.plan.splice_index ? "A" : "",
+      r.plan.path[i].first, r.plan.path[i].second);
+  }
+  std::printf("\n  end %s; tilts:", r.plan.end == ballistic::PlanEnd::kGoal ? "on the goal" : "a stop");
+  for (const auto & st : r.plan.stances) {
+    std::printf(" %.1f", deg(st.tilt));
+  }
+  std::printf("\n");
+}
+
+int faster_checks(std::vector<std::string> & summary, const std::string & lidar_dir)
+{
+  int failures = 0;
+  const PlannerParams p = ballistic::robot_params();
+  ballistic::FasterParams fp;
+  ballistic::FrontierParams frontier;
+  auto report = [&](const std::string & name, const std::vector<std::string> & fails,
+    const std::string & ok) {
+      for (const auto & f : fails) {std::printf("  FAIL: %s\n", f.c_str());}
+      failures += !fails.empty();
+      summary.push_back("FASTER " + name + ": " + (fails.empty() ? ok + ", pass" : std::string("FAIL")));
+    };
+
+  // A start on the move: from waypoint 1 of the pinned low_wall plan, with its planned
+  // arrival, to the goal. Every landing within the tilt cap, flown with chained speeds.
+  {
+    std::printf("\n== FASTER: low_wall (4,0) from waypoint 1 on the move\n");
+    const Map2D5 m = node_map("low_wall");
+    ballistic::HoppingAStarPlanner full(m, {0.0, 0.0}, {4.0, 0.0}, p);
+    const auto path = full.plan();
+    std::vector<std::string> fails;
+    if (!path || path->size() < 3) {
+      fails.push_back("no base plan");
+    } else {
+      const Hop & h = full.path_hops()[0];
+      const ballistic::StartArrival a{h.v_g, h.v_h, h.heading};
+      ballistic::HoppingAStarPlanner on(m, (*path)[1], {4.0, 0.0}, p);
+      on.set_start_arrival(a);
+      const auto tail = on.plan();
+      if (!tail) {
+        fails.push_back("no plan from the moving start");
+      } else {
+        Run r;
+        r.path = tail;
+        r.hops = on.path_hops();
+        r.stances = on.path_stances();
+        print_plan(r, p);
+        bool same = tail->size() + 1 == path->size();
+        for (size_t i = 0; same && i < tail->size(); ++i) {
+          same = std::abs((*tail)[i].first - (*path)[i + 1].first) < 1e-9 &&
+            std::abs((*tail)[i].second - (*path)[i + 1].second) < 1e-9;
+        }
+        std::printf("  the base plan's own tail: %s; first landing tilt %.1f deg (base %.1f)\n",
+          same ? "same" : "different", deg(r.stances[0].tilt), deg(full.path_stances()[1].tilt));
+        for (const auto & st : r.stances) {
+          if (st.tilt > p.tau_max + 1e-9) {fails.push_back("a landing over the tilt cap");}
+        }
+        for (int i = 0; i <= 14; ++i) {
+          const Chain ch = chain(p, r.hops, 0.71 + 0.01 * i, &a);
+          if (!ch.ok) {fails.push_back("eta " + std::to_string(0.71 + 0.01 * i).substr(0, 4) + ": " + ch.why);}
+        }
+      }
+    }
+    report("moving start", fails, "flies");
+  }
+
+  // The hand-over: FASTER's alpha x the last search time ahead, in hops.
+  {
+    std::printf("\n== FASTER: hand-over waypoint (T 0.88 s, margin 0.1 s)\n");
+    ballistic::Plan plan;
+    plan.path.assign(11, {0.0, 0.0});
+    ballistic::Decision d;
+    d.mode = "track";
+    d.land_index = 3;
+    std::vector<std::string> fails;
+    const double cases[][4] = {  // expected search, since the apex, A - land_index, moving
+      {0.125, 0.0, 0, 1}, {0.125, 0.85, 1, 1}, {0.625, 0.0, 0, 1}, {0.625, 0.85, 1, 1},
+      {2.5, 0.0, 2, 1}, {2.5, 0.85, 3, 1}, {20.0, 0.0, 7, 0}};
+    for (const auto & c : cases) {
+      const auto h = ballistic::choose_hand_over(plan, d, c[1], 0.88, c[0], fp);
+      std::printf("  search %.3f s, %.2f s after the apex: A = land_index + %d, %s\n", c[0], c[1],
+        h.A - d.land_index, h.moving ? "on the move" : "from a stop");
+      if (h.A - d.land_index != static_cast<int>(c[2]) || h.moving != (c[3] > 0)) {
+        fails.push_back("hand-over for a search of " + std::to_string(c[0]) + " s");
+      }
+    }
+    d.mode = "goal";
+    d.land_index = 10;
+    const auto h = ballistic::choose_hand_over(plan, d, 0.3, 0.88, 0.1, fp);
+    if (h.A != 10 || h.moving || !h.release) {fails.push_back("hand-over while hopping in place");}
+    report("hand-over", fails, "as the table in the plan");
+  }
+
+  // Two replanning steps on flat ground seen to x 2.5: from a standstill, then a splice
+  // from waypoint 1 on the move. The splice keeps the base's waypoints up to A.
+  {
+    std::printf("\n== FASTER: flat seen to x 2.5, goal (4, 0): a plan, then a splice\n");
+    Map2D5 m = node_map("flat");
+    make_unseen(m, [](double x, double) {return x >= 2.5;}, [](double, double) {return 0.05;});
+    ballistic::Job job;
+    job.map = std::make_shared<const Map2D5>(m);
+    job.sx = 0.05;
+    job.sy = 0.05;
+    job.gx = 4.0;
+    job.gy = 0.0;
+    const auto first = ballistic::run_job(job, p, fp, frontier, 2);
+    print_job(first);
+    std::vector<std::string> fails;
+    if (first.kind != ballistic::JobResult::Kind::kPlan) {
+      fails.push_back("no first plan");
+    } else {
+      auto f = plan_contract(m, first.plan, p, 0);
+      fails.insert(fails.end(), f.begin(), f.end());
+      if (first.plan.path != todays_plan(m, 0.05, 0.05, 4.0, 0.0, p, frontier, 2)) {
+        fails.push_back("the first plan is not today's plan from a standstill");
+      }
+      ballistic::Job next = job;
+      next.base = first.plan;
+      next.base.stamp = 1.0;
+      next.A = 1;
+      next.moving = true;
+      const auto second = ballistic::run_job(next, p, fp, frontier, 2);
+      print_job(second);
+      if (second.kind != ballistic::JobResult::Kind::kPlan) {
+        std::printf("  (no splice: %s)\n", second.note.c_str());
+        if (second.kind != ballistic::JobResult::Kind::kNoProgress) {fails.push_back("no splice");}
+      } else {
+        f = plan_contract(m, second.plan, p, 1);
+        fails.insert(fails.end(), f.begin(), f.end());
+        if (second.plan.splice_index != 1 || second.plan.path[0] != first.plan.path[0] ||
+          second.plan.path[1] != first.plan.path[1])
+        {
+          fails.push_back("the splice does not keep the base up to A");
+        }
+        // Today's target from A: the same choice a standstill search from A would make.
+        const auto standable = m.standable_mask(p.robot_radius, p.side_clearance, p.steep_grade);
+        const auto targets = ballistic::plan_targets(m, standable, first.plan.path[1], {4.0, 0.0},
+            frontier, 2);
+        if (targets.empty() || std::make_pair(second.plan.tx, second.plan.ty) != targets.front()) {
+          fails.push_back("the splice's target is not today's target from A");
+        }
+      }
+    }
+    report("plan then splice", fails, "consistent");
+  }
+
+  // The scheduler: a plan from a standstill that a newer map discards (all the ground
+  // 0.33 m lower, as after a FAST-LIO jump) is followed by another plan from there, which
+  // goes out. (Before this case, the scheduler never planned again.)
+  {
+    std::printf("\n== FASTER: a plan from a standstill discarded on a newer map, then planned again\n");
+    Map2D5 m = node_map("flat");
+    make_unseen(m, [](double x, double) {return x >= 2.5;}, [](double, double) {return 0.05;});
+    Map2D5 low = m;
+    for (int r = 0; r < low.rows(); ++r) {
+      for (int c = 0; c < low.cols(); ++c) {
+        if (std::isfinite(low.at(r, c))) {low.at(r, c) -= 0.33;}
+      }
+    }
+    ballistic::FasterScheduler s(p, fp, ballistic::SchedulerParams{});
+    s.set_pose(0.05, 0.05);
+    s.set_map(std::make_shared<const Map2D5>(m), 0.0);
+    s.set_goal(4.0, 0.0, 0.0);
+    std::vector<std::string> fails;
+    ballistic::SchedulerOut out;
+    s.tick(0.0, out);
+    if (!out.job) {
+      fails.push_back("no first job");
+    } else {
+      auto first = std::make_unique<ballistic::JobResult>(
+        ballistic::run_job(*out.job, p, fp, frontier, 2));
+      s.set_map(std::make_shared<const Map2D5>(low), 0.5);  // arrives while it runs
+      ballistic::SchedulerOut done;
+      s.job_done(std::move(first), 1.0, done);
+      const std::string outcome = done.rows.empty() ? "none" : done.rows.back().outcome;
+      std::printf("  first plan: %s\n", outcome.c_str());
+      if (outcome.rfind("discarded", 0) != 0) {fails.push_back("the first plan was not discarded");}
+      ballistic::SchedulerOut again;
+      s.tick(1.1, again);
+      if (!again.job || again.job->base.valid) {
+        fails.push_back("no new plan from the standstill");
+      } else {
+        auto second = std::make_unique<ballistic::JobResult>(
+          ballistic::run_job(*again.job, p, fp, frontier, 2));
+        ballistic::SchedulerOut done2, pub;
+        s.job_done(std::move(second), 2.0, done2);
+        s.tick(2.1, pub);
+        std::printf("  second plan: %s\n", done2.rows.empty() ? "none" : done2.rows.back().outcome.c_str());
+        if (!pub.publish) {
+          fails.push_back("the second plan did not go out");
+        } else {
+          auto f = plan_contract(low, *pub.publish, p, 0);
+          fails.insert(fails.end(), f.begin(), f.end());
+        }
+      }
+    }
+    report("standstill plan discarded, planned again", fails, "plans again");
+  }
+
+  // The scheduler: the robot hops in place on its plan's end (a frontier stop) and lands
+  // 0.6 m off that waypoint, as a hard stop did on winding_corridor beside a wall. The next
+  // plan starts where the robot is, as in stop mode, and replaces the plan (no splice).
+  {
+    std::printf("\n== FASTER: a stop that lands off its waypoint, planned afresh from there\n");
+    Map2D5 m = node_map("flat");
+    make_unseen(m, [](double x, double) {return x >= 2.5;}, [](double, double) {return 0.05;});
+    ballistic::FasterScheduler s(p, fp, ballistic::SchedulerParams{});
+    s.set_pose(0.05, 0.05);
+    s.set_map(std::make_shared<const Map2D5>(m), 0.0);
+    s.set_goal(4.0, 0.0, 0.0);
+    std::vector<std::string> fails;
+    ballistic::SchedulerOut out, done, pub;
+    s.tick(0.0, out);
+    if (!out.job) {
+      fails.push_back("no first job");
+    } else {
+      s.job_done(std::make_unique<ballistic::JobResult>(
+          ballistic::run_job(*out.job, p, fp, frontier, 2)), 1.0, done);
+      s.tick(1.0, pub);
+    }
+    if (!pub.publish) {
+      fails.push_back("the first plan did not go out");
+    } else {
+      s.published(1.0);
+      const auto & path = pub.publish->path;
+      const int n = static_cast<int>(path.size()) - 1;
+      const double fx = path.back().first - 0.6, fy = path.back().second;  // overshot back
+      auto decide = [&](uint32_t hop, double x, double y) {
+          ballistic::Decision d;
+          d.path_id = 1.0;
+          d.mode = "goal";
+          d.land_index = n;
+          d.aim_x = path.back().first;
+          d.aim_y = path.back().second;
+          d.has_foot = true;
+          d.foot_x = x;
+          d.foot_y = y;
+          d.hop_number = hop;
+          return d;
+        };
+      s.set_decision(decide(10, path.back().first, path.back().second), 2.0);  // on it
+      s.set_decision(decide(11, fx, fy), 3.0);                                 // 0.6 m off
+      ballistic::SchedulerOut o2;
+      s.tick(3.0, o2);
+      if (!o2.job || !o2.job->off_plan || o2.job->base.valid || o2.job->sx != fx || o2.job->sy != fy) {
+        fails.push_back("no plan from where the robot stopped");
+      } else {
+        ballistic::SchedulerOut d2, p2;
+        s.job_done(std::make_unique<ballistic::JobResult>(
+            ballistic::run_job(*o2.job, p, fp, frontier, 2)), 3.2, d2);
+        s.tick(3.2, p2);
+        std::printf("  from (%.2f, %.2f): %s\n", fx, fy,
+          d2.rows.empty() ? "none" : d2.rows.back().outcome.c_str());
+        if (!p2.publish) {
+          fails.push_back("the plan from where the robot stopped did not go out");
+        } else {
+          if (p2.publish->splice_index >= 0) {fails.push_back("it went out as a splice");}
+          const auto [r0, c0] = m.world_to_grid(p2.publish->path.front().first,
+              p2.publish->path.front().second);
+          if (std::make_pair(r0, c0) != m.world_to_grid(fx, fy)) {
+            fails.push_back("it does not start where the robot stopped");
+          }
+          auto f = plan_contract(m, *p2.publish, p, 0);
+          fails.insert(fails.end(), f.begin(), f.end());
+        }
+      }
+    }
+    report("stop off its waypoint, planned afresh", fails, "plans from there");
+  }
+
+  // The scheduler: a plan from a standstill in the goal's cell (the robot hopping in place on
+  // the goal after its plan was deleted) is the goal reached, not a failure to retry forever.
+  {
+    std::printf("\n== FASTER: a standstill on the goal is the goal reached\n");
+    Map2D5 m = node_map("flat");
+    ballistic::FasterScheduler s(p, fp, ballistic::SchedulerParams{});
+    s.set_pose(4.03, 0.02);
+    s.set_map(std::make_shared<const Map2D5>(m), 0.0);
+    s.set_goal(4.0, 0.0, 0.0);
+    std::vector<std::string> fails;
+    ballistic::SchedulerOut out, done;
+    s.tick(0.0, out);
+    if (!out.job) {
+      fails.push_back("no job");
+    } else {
+      s.job_done(std::make_unique<ballistic::JobResult>(
+          ballistic::run_job(*out.job, p, fp, frontier, 2)), 0.5, done);
+      if (!done.goal_reached || !s.goal_reached()) {fails.push_back("the goal was not reached");}
+    }
+    report("standstill on the goal", fails, "goal reached");
+  }
+
+  // Replanning steps on mapper_check's LiDAR maps, from a standstill at the start.
+  if (!lidar_dir.empty()) {
+    std::printf("\n== FASTER: a plan from a standstill on mapper_check's LiDAR maps\n");
+    const LidarMargins now{"node defaults", kLidarEdgeMargin, kUnseenMargin, kLidarSteepNoise,
+      kLidarEdgeMinDrop};
+    for (const auto & sc : {"flat", "low_wall", "stairs", "slope_30deg", "maze",
+        "cliff_gap", "lilypads", "slanted_pads", "winding_corridor"})
+    {
+      const auto m = load_lidar_map(lidar_dir + "/lidar_map_" + sc + ".txt", now);
+      if (!m) {
+        continue;
+      }
+      const auto & g = elevation_map_publisher::scenarios().at(sc);
+      ballistic::Job job;
+      job.map = std::make_shared<const Map2D5>(*m);
+      job.gx = g.goal_x;
+      job.gy = g.goal_y;
+      const auto r = ballistic::run_job(job, p, fp, frontier, 2);
+      std::printf("  %-13s ", sc);
+      std::vector<std::string> fails;
+      const auto today = todays_plan(*m, 0.0, 0.0, g.goal_x, g.goal_y, p, frontier, 2);
+      if (r.kind != ballistic::JobResult::Kind::kPlan) {
+        std::printf("no plan (%s)\n", r.note.c_str());
+        if (!today.empty()) {fails.push_back("today's search finds a plan");}
+      } else {
+        double worst = 0.0;
+        for (size_t i = 1; i < r.plan.path.size(); ++i) {
+          const double zt = elevation_map_publisher::world_z(sc, r.plan.path[i].first, r.plan.path[i].second);
+          worst = std::max(worst, std::abs(r.plan.ground[i] - (zt >= 5.0 ? INFINITY : zt)));
+        }
+        const double zt = elevation_map_publisher::world_z(sc, r.plan.tx, r.plan.ty);
+        std::printf("%zu hops, %s at (%.2f, %.2f) (terrain %.2f m); landings within %.3f m of the "
+          "real height; %.0f ms\n", r.plan.hops.size(), r.to_goal ? "goal" : "frontier", r.plan.tx,
+          r.plan.ty, zt, worst, r.ms);
+        fails = plan_contract(*m, r.plan, p, 0);
+        if (r.plan.path != today) {fails.push_back("not today's plan from a standstill");}
+      }
+      report(std::string("LiDAR map ") + sc, fails, r.kind == ballistic::JobResult::Kind::kPlan ?
+        std::to_string(r.plan.hops.size()) + " hops" : "no plan");
+    }
+  }
+  return failures;
 }
 }  // namespace
 
@@ -603,7 +1027,7 @@ int main(int argc, char ** argv)
     const PlannerParams p = ballistic::robot_params();
     std::printf("\n== Plans on mapper_check's LiDAR maps (%s)\n", lidar_dir.c_str());
     for (const auto & sc : {"flat", "low_wall", "stairs", "slope_30deg", "maze",
-        "cliff_gap", "lilypads", "slanted_pads"})
+        "cliff_gap", "lilypads", "slanted_pads", "winding_corridor"})
     {
       const std::string file = lidar_dir + "/lidar_map_" + sc + ".txt";
       const LidarMargins sets[] = {before, now};
@@ -633,6 +1057,8 @@ int main(int argc, char ** argv)
       }
     }
   }
+
+  failures += faster_checks(summary, lidar_dir);
 
   std::printf("\n== Summary\n");
   for (const auto & s : summary) {

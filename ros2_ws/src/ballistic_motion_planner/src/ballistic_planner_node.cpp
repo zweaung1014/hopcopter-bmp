@@ -29,10 +29,21 @@
 // robot to hop in place, and plans again from there, at most once per
 // replan.min_interval. On a hand-made map (no upper_bound layer) nothing
 // changes: it plans once per /goal_pose.
+// That is replan.mode:=stop, the default. replan.mode:=faster replans on the move,
+// FASTER-style (docs/faster_replanning_plan_v2.md, replan_core.hpp): on every map update a
+// worker plans from a waypoint A the robot reaches only after the plan is ready, with the
+// arrival it will have there, to the same target and with the same search as above. The
+// published plan keeps the current one up to A (a splice: HopPlan's base_path_id and
+// splice_index), so hopcopter takes it without stopping. A plan that comes too late is
+// dropped; the robot then stops at its plan's end, and the next plan starts there.
 // CSVs (path + per-hop energy chain) go to data/data_ballistic_planner/.
 // A JSON snapshot (map layers + path + hop radii) goes to vis_planned_path/,
 // and scripts/visualize_planned_path.py renders it to a PNG in the background.
 // Replans are logged, with their reason, to replans_<stamp>.csv there.
+
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <ament_index_cpp/get_package_prefix.hpp>
 #include <chrono>
@@ -63,6 +74,7 @@
 #include "ballistic_motion_planner/frontier.hpp"
 #include "ballistic_motion_planner/hopping_astar.hpp"
 #include "ballistic_motion_planner/map2d5.hpp"
+#include "ballistic_motion_planner/replan_core.hpp"
 
 namespace
 {
@@ -110,6 +122,10 @@ public:
     p_.min_hop_radius = declare_parameter("search.min_hop_radius", d.min_hop_radius);
     p_.bank_bins = static_cast<int>(
       declare_parameter("search.bank_bins", static_cast<int64_t>(d.bank_bins)));
+    p_.threads = static_cast<int>(
+      declare_parameter("search.threads", static_cast<int64_t>(d.threads)));
+    p_.energy_heuristic = declare_parameter("search.energy_heuristic", d.energy_heuristic);
+    search_nice_ = static_cast<int>(declare_parameter("search.nice", static_cast<int64_t>(5)));
     p_.robot_radius = declare_parameter("robot.radius", d.robot_radius);
     p_.leg_length = declare_parameter("robot.leg_length", d.leg_length);
     p_.bottom_clearance = declare_parameter("robot.bottom_clearance", d.bottom_clearance);
@@ -163,6 +179,32 @@ public:
     // search from there runs in the background while the robot flies the good hops; false:
     // always DELETE and hold (docs/replan_cut_plan.md).
     replan_cut_ = declare_parameter("replan.cut", true);
+    // stop: plan again only once the robot hops in place at the end of a plan (as before);
+    // faster: replan on the move (docs/faster_replanning_plan_v2.md). LiDAR maps only.
+    const auto mode = declare_parameter("replan.mode", std::string("stop"));
+    if (mode != "faster" && mode != "stop") {
+      throw std::invalid_argument("replan.mode must be faster or stop, not " + mode);
+    }
+    faster_mode_ = mode == "faster";
+    // The hand-over A: FASTER's alpha x the last search time ahead, plus a margin before the
+    // apex that decides A's hop; lead 1 also beats the apex before, where hopcopter reads
+    // the waypoint after A for its touchdown prediction.
+    fp_.alpha = declare_parameter("faster.alpha", fp_.alpha);
+    fp_.margin = declare_parameter("faster.margin", fp_.margin);
+    fp_.publish_margin = declare_parameter("faster.publish_margin", fp_.publish_margin);
+    fp_.lead = static_cast<int>(declare_parameter("faster.lead", static_cast<int64_t>(fp_.lead)));
+    fp_.off_plan = declare_parameter("faster.off_plan", fp_.off_plan);
+    fp_.hop_period = declare_parameter("faster.hop_period", fp_.hop_period);
+    // Plans go out at up to 2 Hz: write their CSVs and snapshot (+ PNG) at most this often
+    record_interval_ = declare_parameter("faster.record_interval", 3.0);
+    ballistic::SchedulerParams sp;
+    sp.height_tol = replan_height_tol_;
+    sp.hold_wait = replan_hold_wait_;
+    sp.hold_timeout = replan_hold_timeout_;
+    sp.min_interval = replan_interval_;
+    sp.cut = replan_cut_;
+    sched_ = std::make_unique<ballistic::FasterScheduler>(p_, fp_, sp);
+    sched_t0_ = std::chrono::steady_clock::now();
     const auto map_topic = declare_parameter("topics.map", std::string("/elevation_map"));
     const auto traj_topic = declare_parameter("topics.trajectory", std::string("/ballistic_trajectory"));
     const auto plan_topic = declare_parameter("topics.hop_plan", std::string("/ballistic_hop_plan"));
@@ -180,6 +222,7 @@ public:
       [this](const grid_map_msgs::msg::GridMap::SharedPtr msg) {
         latest_map_msg_ = msg;
         map_changed_ = true;
+        ++map_msg_seq_;
       });
     pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       "/cf_1/pose", rclcpp::SensorDataQoS(),
@@ -187,6 +230,7 @@ public:
         robot_x_ = msg->pose.position.x;
         robot_y_ = msg->pose.position.y;
         have_pose_ = true;
+        sched_->set_pose(robot_x_, robot_y_);
       });
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       "/goal_pose", 10,
@@ -199,6 +243,18 @@ public:
         decision_ = *msg;
         decision_time_ = std::chrono::steady_clock::now();
         have_decision_ = true;
+        ballistic::Decision d;
+        d.path_id = msg->path_id;
+        d.mode = msg->mode;
+        d.land_index = msg->land_index;
+        d.retries = msg->retries;
+        d.aim_x = msg->aim.x;
+        d.aim_y = msg->aim.y;
+        d.has_foot = true;
+        d.foot_x = msg->foot.x;
+        d.foot_y = msg->foot.y;
+        d.hop_number = msg->hop_number;
+        sched_->set_decision(d, schedClock());
       });
     replan_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {replanStep();});
 
@@ -226,26 +282,27 @@ public:
 
     RCLCPP_INFO(get_logger(),
       "Ballistic planner ready (%s search). Waiting for %s and /cf_1/pose; "
-      "plans once per /goal_pose.",
-      p_.momentum_aware ? "momentum-aware" : "reference", map_topic.c_str());
+      "plans once per /goal_pose on a hand-made map; on a LiDAR map, replans %s.",
+      p_.momentum_aware ? "momentum-aware" : "reference", map_topic.c_str(),
+      faster_mode_ ? "on the move (replan.mode faster)" : "from a stop (replan.mode stop)");
   }
 
 private:
   enum class ReplanState {kIdle, kWaitHold};
   // The plan hopcopter flies, as the replan check compares it with each new map.
-  struct ActivePlan
+  using ActivePlan = ballistic::Plan;
+
+  // The scheduler's clock: seconds since the node started (steady).
+  double schedClock() const
   {
-    bool valid = false;
-    bool frontier = false;
-    bool cut = false;    // cut before a bad hop: its last waypoint is a stop, not the goal
-    double stamp = 0.0;  // the marker's stamp [s]: hopcopter's path_id
-    double sx = 0.0, sy = 0.0, tx = 0.0, ty = 0.0;  // where it was planned from, and to
-    std::vector<std::pair<double, double>> path;
-    std::vector<ballistic::Hop> hops;
-    // [0] the start into hops[0], [i] the landing on path[i] into hops[i], last: the stop
-    std::vector<ballistic::Stance> stances;
-    std::vector<double> ground;  // the map's height at each waypoint when planned
-  };
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - sched_t0_).count();
+  }
+
+  bool lidarMap() const
+  {
+    return latest_map_msg_ && std::find(latest_map_msg_->layers.begin(),
+             latest_map_msg_->layers.end(), "upper_bound") != latest_map_msg_->layers.end();
+  }
 
   void goalCallback(const geometry_msgs::msg::PoseStamped & msg)
   {
@@ -266,6 +323,14 @@ private:
     failed_plans_ = 0;
     replan_state_ = ReplanState::kIdle;
     dropCutSearch();
+    if (faster_mode_ && replan_enabled_ && lidarMap()) {
+      // The first plan is searched on the worker, from where the robot hops in place.
+      RCLCPP_INFO(get_logger(), "Goal (%.2f, %.2f): planning on the move (replan.mode faster)",
+        goal_x_, goal_y_);
+      sched_->set_pose(robot_x_, robot_y_);
+      sched_->set_goal(goal_x_, goal_y_, schedClock());
+      return;
+    }
     planAndPublish(robot_x_, robot_y_, "goal");
   }
 
@@ -318,33 +383,9 @@ private:
         return r;
       }
       const auto standable = map->standable_mask(p_.robot_radius, p_.side_clearance, p_.steep_grade);
-      const auto [rg, cg] = map->world_to_grid(gx, gy);
-      const bool goal_standable = standable[static_cast<size_t>(rg) * map->cols() + cg];
-      const bool lidar_map = !map->landable_mask().empty();
-
-      std::vector<std::pair<double, double>> targets;
-      if (goal_standable || !lidar_map) {
-        targets.emplace_back(gx, gy);
-      }
-      if (lidar_map) {
-        // Frontier candidates, nearest the goal first, kept apart by 0.5 m so a
-        // failed search is not repeated next door.
-        for (const auto & [r_, c_] : ballistic::frontier_candidates(
-            *map, standable, {sx, sy}, {gx, gy}, frontier_))
-        {
-          if (static_cast<int>(targets.size()) >= (goal_standable ? 1 : 0) + frontier_attempts_) {
-            break;
-          }
-          const auto xy = map->grid_to_world(r_, c_);
-          bool apart = true;
-          for (const auto & t : targets) {
-            apart = apart && std::hypot(t.first - xy.first, t.second - xy.second) >= 0.5;
-          }
-          if (apart && !(r_ == rg && c_ == cg)) {
-            targets.push_back(xy);
-          }
-        }
-      }
+      // The goal if standable, else frontier candidates nearest it (LiDAR map)
+      const auto targets = ballistic::plan_targets(
+        *map, standable, {sx, sy}, {gx, gy}, frontier_, frontier_attempts_);
       if (targets.empty()) {
         RCLCPP_ERROR(get_logger(),
           "(%s) The goal (%.2f, %.2f) is not on measured, standable ground, and no measured cell "
@@ -412,6 +453,7 @@ private:
     ActivePlan plan;
     plan.valid = r.path.size() >= 2;
     plan.frontier = r.frontier;
+    plan.end = r.frontier ? ballistic::PlanEnd::kStop : ballistic::PlanEnd::kGoal;
     plan.sx = r.sx;
     plan.sy = r.sy;
     plan.tx = r.tx;
@@ -483,80 +525,15 @@ private:
     return false;
   }
 
-  // A failed re-check: the first bad waypoint (see recheckPlan) and why.
-  struct Recheck
-  {
-    int bad = -1;  // -1: the plan holds
-    std::string reason;
-  };
+  using Recheck = ballistic::Recheck;
 
   // The hops of plan from waypoint `first` on, against map. The first bad waypoint is the
   // landing that fails, the takeoff whose ground moved, or the landing of an arc that no
-  // longer clears (that arc must not be flown).
+  // longer clears (that arc must not be flown). replan_core.hpp, shared with replan.mode
+  // faster.
   Recheck recheckPlan(const ballistic::Map2D5 & map, const ActivePlan & plan, int first) const
   {
-    const auto standable = map.standable_mask(p_.robot_radius, p_.side_clearance, p_.steep_grade);
-    const auto inflated = map.inflated_field(p_.robot_radius + p_.side_clearance, p_.steep_grade);
-    const auto & path = plan.path;
-    char buf[200];
-    for (size_t j = std::max(1, first); j < path.size(); ++j) {
-      const auto [xs, ys] = path[j - 1];
-      const auto [xg, yg] = path[j];
-      const auto [rg, cg] = map.world_to_grid(xg, yg);
-      const auto [rs, cs] = map.world_to_grid(xs, ys);
-      const int jj = static_cast<int>(j);
-      if (!standable[static_cast<size_t>(rg) * map.cols() + cg]) {
-        std::snprintf(buf, sizeof(buf), "waypoint %zu (%.2f, %.2f) is no longer standable", j, xg, yg);
-        return {jj, buf};
-      }
-      const double tg = map.at(rg, cg), ts = map.at(rs, cs);
-      if (std::abs(tg - plan.ground[j]) > replan_height_tol_) {
-        std::snprintf(buf, sizeof(buf), "waypoint %zu's ground moved %+.3f m", j, tg - plan.ground[j]);
-        return {jj, buf};
-      }
-      if (j >= 2 && std::abs(ts - plan.ground[j - 1]) > replan_height_tol_) {
-        std::snprintf(buf, sizeof(buf), "waypoint %zu's ground moved %+.3f m", j - 1,
-          ts - plan.ground[j - 1]);
-        return {jj - 1, buf};
-      }
-      // The planned arc against the new terrain: a hop planned at its clearance
-      // floor fails by a hair on any change, so only a real deficit counts
-      // (hopcopter's own re-check raises the apex for the small ones).
-      const double exempt = inflated[static_cast<size_t>(rs) * map.cols() + cs] > ts + 1e-9 ?
-        p_.clearance_start_exempt : 0.0;
-      const auto sampled = ballistic::arc_samples(
-        xs, ys, ts, xg, yg, tg, map, inflated, p_.arc_max_step, p_.clearance_active_tol, exempt);
-      if (!sampled) {
-        std::snprintf(buf, sizeof(buf), "the arc into waypoint %zu leaves the map", j);
-        return {jj, buf};
-      }
-      const double tan_a = std::tan(plan.hops[j - 1].alpha_s);
-      const double X = sampled->X;
-      const double k = (X * tan_a - (tg - ts)) / (X * X);
-      double worst = std::numeric_limits<double>::infinity();
-      for (size_t i = 0; i < sampled->u.size(); ++i) {
-        if (sampled->active[i]) {
-          const double u = sampled->u[i];
-          worst = std::min(worst, ts + u * tan_a - k * u * u - sampled->field[i]);
-        }
-      }
-      if (worst < p_.bottom_clearance - replan_height_tol_) {
-        std::snprintf(buf, sizeof(buf),
-          "the arc into waypoint %zu clears the terrain by %.2f m now (needs %.2f)",
-          j, worst, p_.bottom_clearance);
-        return {jj, buf};
-      }
-    }
-    return {};
-  }
-
-  // The stance that stops a landing from hop h: a vertical takeoff, as the search's stop at
-  // the goal (hopping_astar.cpp, annotate_path).
-  ballistic::Stance stopStance(const ballistic::Hop & h) const
-  {
-    const double v_z = std::sqrt(std::max(0.0, h.v_g * h.v_g - h.v_h * h.v_h));
-    return ballistic::stance(
-      {h.v_h * std::cos(h.heading), h.v_h * std::sin(h.heading), -v_z}, {0.0, 0.0, 1.0}, p_.k2);
+    return ballistic::recheck_plan(map, plan, first, p_, replan_height_tol_);
   }
 
   // Where to cut a plan whose waypoint `bad` failed: the latest waypoint before it that the
@@ -565,32 +542,13 @@ private:
   // it). -1: none.
   int cutIndex(const ActivePlan & plan, int bad, int committed) const
   {
-    for (int k = bad - 1; k >= std::max(1, committed); --k) {
-      if (stopStance(plan.hops[static_cast<size_t>(k) - 1]).tilt <= p_.tau_max + 1e-9) {
-        return k;
-      }
-    }
-    return -1;
+    return ballistic::cut_index(plan, bad, committed, p_);
   }
 
   // plan up to waypoint k, ending in a stop there.
   ActivePlan cutPlan(const ActivePlan & plan, int k) const
   {
-    const auto n = static_cast<size_t>(k);
-    ActivePlan cut;
-    cut.valid = true;
-    cut.frontier = plan.frontier;
-    cut.cut = true;
-    cut.sx = plan.sx;
-    cut.sy = plan.sy;
-    cut.tx = plan.path[n].first;
-    cut.ty = plan.path[n].second;
-    cut.path.assign(plan.path.begin(), plan.path.begin() + n + 1);
-    cut.hops.assign(plan.hops.begin(), plan.hops.begin() + n);
-    cut.stances.assign(plan.stances.begin(), plan.stances.begin() + n);
-    cut.stances.push_back(stopStance(plan.hops[n - 1]));
-    cut.ground.assign(plan.ground.begin(), plan.ground.begin() + n + 1);
-    return cut;
+    return ballistic::cut_plan(plan, k, p_.k2);
   }
 
   // Publish plan cut at waypoint k, and search on from there in the background.
@@ -635,6 +593,7 @@ private:
     const auto why = "replan: " + cut_reason_;
     const auto gen = cut_gen_;
     cut_future_ = std::async(std::launch::async, [this, msg, sx, sy, gx, gy, why, gen]() {
+        lowerPriority();
         auto r = search(*msg, sx, sy, gx, gy, why);
         r->gen = gen;
         return r;
@@ -705,9 +664,104 @@ private:
     startCutSearch();
   }
 
+  // replan.mode faster: the scheduler (replan_core.hpp) decides; this runs its jobs on a
+  // worker thread and publishes what it hands out. Runs at 10 Hz on the wall clock.
+  void fasterStep()
+  {
+    if (goal_reached_) {
+      return;
+    }
+    const double t = schedClock();
+    if (map_msg_seq_ != sched_map_seq_) {
+      sched_map_seq_ = map_msg_seq_;
+      std::shared_ptr<const ballistic::Map2D5> map = convertMap(*latest_map_msg_);
+      sched_->set_map(std::move(map), t);
+    }
+    ballistic::SchedulerOut out;
+    if (job_future_.valid() &&
+      job_future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+      sched_->job_done(job_future_.get(), t, out);
+    }
+    sched_->tick(t, out);
+    for (const auto & l : out.logs) {
+      if (l.level > 0) {
+        RCLCPP_WARN(get_logger(), "%s", l.text.c_str());
+      } else {
+        RCLCPP_INFO(get_logger(), "%s", l.text.c_str());
+      }
+    }
+    for (const auto & r : out.rows) {
+      logReplan(r.why, r.outcome, r.sx, r.sy, r.tx, r.ty, r.n);
+    }
+    if (out.del) {
+      visualization_msgs::msg::Marker del;
+      del.header.frame_id = "world";
+      del.header.stamp = now();
+      del.id = kPathMarkerId;
+      del.action = visualization_msgs::msg::Marker::DELETE;
+      traj_pub_->publish(del);
+    }
+    if (out.publish) {
+      auto plan = std::move(*out.publish);
+      const auto stamp = now();
+      plan.stamp = stamp.seconds();
+      publishHopPlan(plan, stamp);
+      publishTrajectory(plan.path, plan.hops, stamp);
+      const size_t a = plan.splice_index >= 0 ? static_cast<size_t>(plan.splice_index) : 0;
+      publishStartPosition(plan.path[a].first, plan.path[a].second, plan.ground[a]);
+      sched_->published(plan.stamp);
+      RCLCPP_INFO(get_logger(), "Published %s: %zu waypoints, %s at (%.2f, %.2f) [%s]",
+        plan.splice_index >= 0 ? ("a splice at waypoint " + std::to_string(plan.splice_index)).c_str() :
+        "a new plan", plan.path.size(),
+        plan.end == ballistic::PlanEnd::kGoal ? "stopping on the goal" : "stopping", plan.tx, plan.ty,
+        out.publish_why.c_str());
+      // Record it: the CSVs and the snapshot (+ PNG), at most every record_interval (plans
+      // go out at up to 2 Hz), and always a new plan or one that stops on the goal.
+      const bool first = plan.splice_index < 0 || plan.end == ballistic::PlanEnd::kGoal;
+      if (out.publish_map && (first || t - last_record_t_ >= record_interval_)) {
+        last_record_t_ = t;
+        const auto st = makeStamp();
+        writeCsvs(*out.publish_map, plan.path, plan.hops, plan.stances, st);
+        const double v0 = plan.hops.empty() ? 0.0 : plan.hops.front().v_g_in;
+        const auto snapshot = writeVisSnapshot(
+          *out.publish_map, plan.path, plan.hops, plan.stances, v0, plan.sx, plan.sy, plan.tx,
+          plan.ty, st, plan.end != ballistic::PlanEnd::kGoal, plan.splice_index);
+        if (render_png_ && !snapshot.empty()) {
+          renderSnapshot(snapshot);
+        }
+      }
+    }
+    if (out.goal_reached) {
+      goal_reached_ = true;
+    }
+    if (out.job) {
+      const ballistic::Job job = std::move(*out.job);
+      job_future_ = std::async(std::launch::async, [this, job]() {
+          lowerPriority();
+          return std::make_unique<ballistic::JobResult>(
+            ballistic::run_job(job, p_, fp_, frontier_, frontier_attempts_));
+        });
+    }
+  }
+
+  // A search thread (and the search's worker threads, which inherit it) at search.nice:
+  // behind FAST-LIO, the mapper and Gazebo, which must keep up with the sensors (a late
+  // FAST-LIO scan drops IMU samples and its pose jumps), and searches take seconds anyway.
+  void lowerPriority() const
+  {
+    if (search_nice_ != 0) {
+      setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), search_nice_);
+    }
+  }
+
   // Replanning on LiDAR maps. Runs at 10 Hz on the wall clock.
   void replanStep()
   {
+    if (faster_mode_ && replan_enabled_ && have_goal_ && lidarMap()) {
+      fasterStep();
+      return;
+    }
     if (!replan_enabled_ || !have_goal_ || goal_reached_ || !latest_map_msg_) {
       return;
     }
@@ -951,6 +1005,8 @@ private:
     msg.g = p_.g;
     msg.eta = p_.eta;
     msg.k2 = p_.k2;
+    msg.base_path_id = plan.splice_index >= 0 ? plan.base_stamp : 0.0;
+    msg.splice_index = plan.splice_index >= 0 ? plan.splice_index : -1;
     plan_pub_->publish(msg);
   }
 
@@ -1063,7 +1119,7 @@ private:
     const std::vector<ballistic::Hop> & hops,
     const std::vector<ballistic::Stance> & stances,
     double v_g_initial, double sx, double sy, double gx, double gy,
-    const std::string & stamp, bool frontier)
+    const std::string & stamp, bool frontier, int splice_index = -1)
   {
     const std::string file = vis_dir_ + "/snapshot_" + stamp + ".json";
     std::ofstream f(file);
@@ -1110,7 +1166,8 @@ private:
       << "\"start\": [" << sx << "," << sy << "],\n"
       << "\"goal\": [" << gx << "," << gy << "],\n"
       << "\"final_goal\": [" << goal_x_ << "," << goal_y_ << "],\n"
-      << "\"frontier\": " << (frontier ? "true" : "false") << ",\n";
+      << "\"frontier\": " << (frontier ? "true" : "false") << ",\n"
+      << "\"splice_index\": " << splice_index << ",\n";
     f << "\"path\": [";
     for (size_t i = 0; i < path.size(); ++i) {
       if (i) {f << ",";}
@@ -1297,6 +1354,7 @@ private:
   ballistic::FrontierParams frontier_;
   int frontier_attempts_ = 2;
   bool replan_enabled_ = true, replan_cut_ = true;
+  int search_nice_ = 5;
   double replan_interval_, replan_height_tol_, replan_hold_wait_, replan_hold_timeout_;
   double goal_x_ = 0.0, goal_y_ = 0.0;
   bool have_goal_ = false, goal_reached_ = false, map_changed_ = false;
@@ -1338,7 +1396,18 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<hopcopter_msgs::msg::ApexDecision>::SharedPtr decision_sub_;
   rclcpp::TimerBase::SharedPtr replan_timer_;
+
+  // replan.mode faster (docs/faster_replanning_plan_v2.md)
+  bool faster_mode_ = false;
+  ballistic::FasterParams fp_;
+  std::unique_ptr<ballistic::FasterScheduler> sched_;
+  std::chrono::steady_clock::time_point sched_t0_;
+  uint64_t map_msg_seq_ = 0, sched_map_seq_ = 0;
+  double record_interval_ = 3.0, last_record_t_ = -1e9;
+
+  // Last, so they are destroyed (each waits for its worker) before anything a worker uses.
   std::future<std::unique_ptr<SearchResult>> cut_future_;
+  std::future<std::unique_ptr<ballistic::JobResult>> job_future_;
 };
 
 int main(int argc, char ** argv)

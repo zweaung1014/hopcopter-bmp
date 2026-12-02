@@ -7,8 +7,8 @@
 // "slope_30deg", "cliff_gap", "maze") are painted in their
 // reference file's frame and placed so its START sits at world (0, 0), where
 // the robot spawns: origin = -START. "lilypads" and "slanted_pads" have no
-// reference file and are painted in world coordinates. Each has a Gazebo twin,
-// worlds/crazysim_<scenario>.sdf. stairs and cliff_gap are
+// reference file and are painted in world coordinates, as is "winding_corridor".
+// Each has a Gazebo twin, worlds/crazysim_<scenario>.sdf. stairs and cliff_gap are
 // edited from the reference files so the robot's planner (robot_params()) can
 // plan them; see CHANGELOG.md.
 #pragma once
@@ -42,6 +42,7 @@ inline const std::map<std::string, Scenario> & scenarios()
     {"maze", {15.0, 5.0, -0.5, -2.5, 14.0, 0.0}},
     {"lilypads", {16.0, 6.0, -2.0, -3.0, 11.75, 0.0}},
     {"slanted_pads", {19.0, 6.0, -2.0, -3.0, 15.85, 0.0}},
+    {"winding_corridor", {17.5, 13.0, -1.5, -1.5, 14.5, 10.0}},
   };
   return kScenarios;
 }
@@ -175,6 +176,34 @@ inline double reference_z(const std::string & scenario, double x, double y)
       }
     }
     return 0.0;
+  }
+  if (scenario == "winding_corridor") {
+    // No reference file: painted in world coordinates (world = reference + the
+    // default origin (-1.5, -1.5)), the robot starting at world (0, 0). A flat
+    // corridor 2.2 m wide in a staircase of five legs and four turns, centre
+    // line (0, 0) -> (5, 0) -> (5, 5) -> (10, 5) -> (10, 10) -> (14.5, 10), the
+    // goal. Every other cell of the map is wall (an obstacle, infinitely tall
+    // here, 3 m in the Gazebo twin), so the LiDAR sees each leg only from near
+    // the turn into it, and the run takes several frontier plans: the test of
+    // replanning on the move. Each step (5 m) is longer than twice the width, so
+    // no straight line of sight (or hop sequence) runs past two turns. Every leg
+    // leads nearer the goal, because a frontier plan goes to the seen cell
+    // nearest it; the legs are short, so an end wall is always in view for
+    // FAST-LIO. Edges are multiples of 0.1, so no cell centre sits on one.
+    const double wx = x - 1.5, wy = y - 1.5;
+    // {x_lo, x_hi, y_lo, y_hi} of each leg's floor
+    static const double legs[][4] = {
+      {-1.0, 6.1, -1.1, 1.1},   // A (+x), from the start
+      {3.9, 6.1, -1.1, 6.1},    // B (+y)
+      {3.9, 11.1, 3.9, 6.1},    // C (+x)
+      {8.9, 11.1, 3.9, 11.1},   // D (+y)
+      {8.9, 15.5, 8.9, 11.1}};  // E (+x), to the goal
+    for (const auto & l : legs) {
+      if (in(wx, l[0], l[1]) && in(wy, l[2], l[3])) {
+        return 0.0;
+      }
+    }
+    return kObstacle;
   }
   throw std::invalid_argument("no reference map for scenario '" + scenario + "'");
 }

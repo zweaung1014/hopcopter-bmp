@@ -45,7 +45,7 @@ under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code 
 | `ros2_ws/src/ballistic_motion_planner/` | C++ hopping-aware A* planner (`ballistic_planner_node`) |
 | `ros2_ws/src/hopcopter_msgs/` | `HopPlan` / `PlannedHop` messages: each planned hop's takeoff |
 | `ros2_ws/src/elevation_map_publisher/` | C++ publisher of the known 2.5D `/elevation_map` (`elevation_map_publisher_node`); the scenarios' maps in a header (`scenarios.hpp`) |
-| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check` |
+| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check`, `replan_loop_check` |
 | `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib` |
 | `ros2_ws/src/nlp_goal_interface/` | Python Claude-powered goal parser (`nlp_goal_node`) |
 | `ros2_ws/src/tf_transform_broadcast/` | Python TF broadcaster |
@@ -85,17 +85,25 @@ contain the stock ament flake8/pep257/copyright linters, plus hopping_robot's
 They cover waypoint decisions, the braking tilt guard, the push cutoff, and the takeoff solve
 (each solved hop lands on its target, also under an independent step integration; the guards; the
 clearance re-check, also on a LiDAR map's composed field and with its edge allowance), and the
-heading helpers (docs/yawfix_report.md), 179 tests in all. The planner has two
+heading helpers (docs/yawfix_report.md), and the tracker's splices, 184 tests in all. The planner has two
 offline executables (no ROS graph): `ros2 run ballistic_motion_planner ballistic_parity_test`
 (the reference search against the Python port; its output must stay byte-identical) and
 `ballistic_plan_check` (the momentum-aware search on 15 cases: landing tilts, the expected plans,
 and the controller's leg-angle guard and push capacity with real speeds for η 0.71–0.85; then 5
-partial LiDAR maps; ~2 min, exits 1 on a failure; `--lidar-maps <dir>` also plans on the maps
+partial LiDAR maps; then the pieces of replanning on the move: a search from a moving start, the
+hand-over timing, a plan and a splice (each the plan today's search makes, and the splice's
+target today's target from A), the scheduler planning again after a newer map discards a
+plan from a standstill, and planning afresh from where a stop landed off its waypoint; ~2 min, exits 1 on a failure; `--lidar-maps <dir>` also plans on the maps
 `mapper_check --map-out <dir>` writes and checks each landing against the real terrain).
 `ros2 run hopcopter_perception mapper_check` flies a simulated Mid-360 along each world's
 known-map plan and scores the map it builds (~1 min, exits 1 on a failure; it also reports
-phantom cells, and `--shift 0.03` moves the lattice off the worlds' faces). Everything else is verified by running the sim and inspecting the CSVs it
-writes (below).
+phantom cells, and `--shift 0.03` moves the lattice off the worlds' faces).
+`ros2 run hopcopter_perception replan_loop_check` closes the loop offline: the planner's
+replanning core (the node's own code) plans on the map that simulated LiDAR builds while an
+idealized hopper flies what it publishes, each search taking a modelled time (5 ms + 0.6 ms per
+expansion); per world it reports the time to the goal and the hops in place before and after the
+robot first moves (`--stop`: the stop-and-plan baseline; `--cpu-factor`, `--verbose`; minutes per
+world). Everything else is verified by running the sim and inspecting the CSVs it writes (below).
 
 ### Analysis scripts (run from the repo root, not the workspace)
 
@@ -133,7 +141,42 @@ map (each move a physically feasible parabolic hop) and publishes the path **onc
 hand-made map. On a LiDAR map it re-checks the rest of the plan on every map update. When a hop
 fails, it cuts the plan before it and searches on from there in the background while the robot
 flies the good hops (`replan.cut`, docs/replan_cut_plan.md); a bad next landing still replans from
-a hold (3b below). The path travels as a `Marker` SPHERE_LIST (id=400) on `/ballistic_trajectory`
+a hold (3b below).
+
+With `replan.mode:=faster` (default `stop`; docs/faster_replanning_plan_v2.md, `replan_core.hpp`)
+it also **replans on the move**, FASTER-style, on a LiDAR map. Only the timing changes: each plan
+goes to the same target with the same search as in `stop` mode (`plan_targets()`, frontier.hpp:
+the goal if standable, else the frontier cell nearest it).
+- **When.** On every map update, a job runs on a worker thread (one at a time).
+- **From where.** From a hand-over waypoint A whose outgoing hop hopcopter decides only after the
+  job is expected to finish: the apex into A is ~(A − land_index + 1) hop periods after the last
+  apex, and the job needs ~1.25 × the last search time. The search starts at A with the planned
+  arrival into A (`HoppingAStarPlanner::set_start_arrival`), not a hop in place.
+- **What goes out.** The current plan up to A + the new plan from A, as a **splice**: HopPlan's
+  `base_path_id` and `splice_index` (A). hopcopter takes it without re-syncing, so the robot flies
+  on. The new plan ends in a stop as always; the robot flies that stop only if no newer plan comes.
+- **Late or refused.** A job that misses its apex is discarded, and the robot flies its plan to the
+  end and stops there; the next plan starts there (today's behaviour). A splice hopcopter refuses
+  (it committed past A first) shows in its decisions, and the planner reverts to the plan the
+  robot flies.
+- **Cancelled.** A running search is cancelled (`HoppingAStarPlanner::set_cancel`) once its plan
+  changed (a cut, a DELETE, a newer plan) or the robot hops in place, so the next search can start.
+  A search that is merely late runs on: its time sets the next hand-over, and cancelling late
+  searches kept the estimate too short (on the stairs each search was cancelled a hop later).
+- **Re-check.** On each map update the rest of the plan is re-checked from the landing hopcopter is
+  committed to, but not that hop's arc: hopcopter re-checks its clearance itself, and a DELETE
+  would only make it drop the path in mid-air.
+- **Off the plan after a stop.** When the robot hops in place on its plan's end, the next plan
+  normally starts at that waypoint. If the hop lands more than `faster.off_plan` (0.35 m) from it,
+  the next plan starts where the robot is, as in stop mode, and replaces the plan. On
+  winding_corridor a hard stop landed 0.6 m off, beside a wall, where the planned hop from the
+  waypoint was blocked.
+  A search from where the robot stands that starts in the goal's cell counts as the goal reached
+  (a plan deleted on its last hops otherwise left the robot hopping on the goal for good).
+- **Outputs.** Plans go out at up to 2 Hz, so their CSVs and snapshot PNGs are written at most
+  every `faster.record_interval` (3 s), and always for a new plan.
+
+The path travels as a `Marker` SPHERE_LIST (id=400) on `/ballistic_trajectory`
 (**waypoints travel as marker points, not a `nav_msgs/Path`**), with the robot's position at
 planning time on `/trajectory_start_position`. Per-waypoint z is the **`target_apex`** of the
 hop that lands on that waypoint — the planned apex height above that hop's takeoff ground
@@ -151,7 +194,12 @@ so the leg alone supplies v_h and hops keep α_leg ≥ 42°; at most 4 J/kg and 
 hop; a 20° cap on every landing's tilt under the stance model (k2 2.469; hopcopter now uses
 stage 4's refit, which needs less tilt for the same turn), with the start
 a vertical arrival and a stop required at the goal; and 4 "banking" angles per hop besides the
-least-injection one. Off, it is the reference port, unchanged. `PlannerParams`' own defaults
+least-injection one. Off, it is the reference port, unchanged. Three things make that search
+faster without changing its plan (docs/faster_planning.md E1/E4): `search.threads` (6) check an
+expansion's landing cells in parallel and merge them in the serial order;
+`search.energy_heuristic` adds each hop's least energy cost to the heuristic (κ·d + c·Δz,
+`energy_bound_pairs()`, computed from the robot's parameters); and searches run at `search.nice`
+(5), behind FAST-LIO, the mapper and Gazebo (a starved FAST-LIO scan makes its pose jump). `PlannerParams`' own defaults
 are the reference planner's, which `ballistic_parity_test` uses; the node's are the robot's. Each plan also writes `snapshot_<stamp>.json` to
 `data/data_ballistic_planner/vis_planned_path/`. The node then starts
 `scripts/visualize_planned_path.py` in the background, which renders `planned_path_<stamp>.png`
@@ -170,7 +218,14 @@ most once per real touchdown, the tracker decides from the predicted **foot** la
 - **idle:** no path yet, hop in place at the start.
 
 A new path re-syncs to the waypoint nearest P, and the tracker catches up past waypoints the
-robot overshot. A DELETE keeps the current path unless no ADD follows within 0.5 s. There is no
+robot overshot. A splice is different (HopPlan `base_path_id`, replanning on the move above).
+hopcopter waits for each marker's HopPlan (same stamp; 0.3 s at most), then:
+- if the splice keeps the current path's waypoints up to the one the robot is committed to
+  (`tracker.land`), it is adopted keeping the tracker's place and retries
+  (`WaypointTracker.splice`);
+- if not, it came too late and is refused: the robot keeps flying its path.
+
+A DELETE keeps the current path unless no ADD follows within 0.5 s. There is no
 distance pop and no counter, so a missed apex costs one hop. Hops in place use `desired_rel_z`
 (0.8 m), a ROS parameter that can change mid-run
 (`ros2 param set /hopcopter desired_rel_z 1.0`).
@@ -224,7 +279,9 @@ map on `/elevation_map` (`grid_map_msgs/GridMap`, transient_local so late subscr
 it). The scenario is selectable by parameter: `low_wall`, `flat`, or `stairs`,
 `slope_30deg`, `cliff_gap`, `maze`, which mirror the reference maps (all but the slope
 and maze edited so the robot can plan them), `lilypads` (2 m platforms and pads, no reference file; spawn with `-z 3.4`), and `slanted_pads`
-(the same platforms with seven 12–20° sloped pads in a forced zigzag; `-z 3.4`). Each has a Gazebo twin `worlds/crazysim_<scenario>.sdf`,
+(the same platforms with seven 12–20° sloped pads in a forced zigzag; `-z 3.4`), and `winding_corridor` (a flat
+2.2 m corridor between 3 m walls in a staircase of four turns, so the LiDAR sees each leg only near
+its turn: the test of `replan.mode:=faster`). Each has a Gazebo twin `worlds/crazysim_<scenario>.sdf`,
 placed so the reference START is world (0, 0). The README's "Other worlds" table has the goals. `ballistic_planner_node`
 cannot plan without it. `hopcopter` caches it too: the ground under each predicted touchdown and
 takeoff, and the clearance re-check. With the LiDAR pipeline (3b) it publishes on
@@ -269,7 +326,9 @@ CHANGELOG.md the reasons for its parameters):
 
   On a LiDAR map the planner also refuses an unmeasured start, makes frontier plans to goals not
   yet seen, and cuts the plan when the map invalidates it (or, for a bad next landing, holds and
-  replans; `/hopcopter/apex_decision` tells it which hops remain and when the robot hops in place).
+  replans; `/hopcopter/apex_decision` tells it which hops remain, which plan the robot flies, and
+  when it hops in place). With `replan.mode:=faster` it plans those frontier plans on the move
+  (§1 above).
 - **Clocks.** The perception nodes run on sim time (`/clock` from the bridge); the planner,
   hopcopter and `elevation_map_publisher` on wall time, as before.
 
@@ -303,6 +362,17 @@ and controller work in the world frame) but is kept for RViz and legacy consumer
   50 ms can drop a touchdown's IMU samples, and the pose jumps. That is why the adapter sends
   FAST-LIO every 3rd point: keep its scans fast (median 18 ms) if you change the LiDAR or the
   config. Likewise keep the LiDAR IMU averaged: raw 200 Hz Gazebo samples alias the stance.
+- **Splices need the HopPlan.** hopcopter takes a marker as a continuation of its path only with
+  its HopPlan (`base_path_id` > 0, the same stamp). A planner that publishes markers without
+  HopPlans still works: after 0.3 s each marker is a new path, re-synced to the nearest waypoint.
+  `ballistic_core` is exported (`ballistic_motion_planner::ballistic_core`) because
+  `hopcopter_perception`'s `replan_loop_check` links it. Rebuild both after changing the planner
+  core.
+- **Replanning on the move must not change where plans go** (docs/faster_replanning_plan_v2.md).
+  An earlier attempt (branch `FASTER-attempt-1`) ended plans at "exits" scored by a 2D route
+  through unseen cells; on slope_30deg the route crossed the ramp's side through unseen edge
+  cells, and the robot went beside the ramp instead of up it. `faster` mode plans to
+  `plan_targets()`, the same targets as `stop` mode; plan_check checks it.
 - **`CHANGELOG.md` records why parameters have their values.** Consult it before retuning the
   ballistic planner or the hop controller; several defaults look arbitrary and are not.
 - **hopcopter sends zero thrust for one tick at every apex, on purpose.** The firmware resets its

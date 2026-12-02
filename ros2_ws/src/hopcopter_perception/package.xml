@@ -22,6 +22,8 @@
   <depend>grid_map_msgs</depend>
   <depend>eigen</depend>
   <depend>elevation_map_publisher</depend>
+  <!-- replan_loop_check: the planner's replanning core (ballistic_core) -->
+  <build_depend>ballistic_motion_planner</build_depend>
 
   <exec_depend>ros_gz_bridge</exec_depend>
   <!-- fast_lio comes from the ~/fastlio_ws overlay (D8 of docs/lidar_mapping_plan.md) -->

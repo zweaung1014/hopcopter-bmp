@@ -103,6 +103,12 @@ def draw_path_figure(s):
             ax.annotate(f"{i}: {s['target_apex'][i]:.2f} m", (x, y),
                         textcoords="offset points", xytext=(6, 6),
                         fontsize=7, color="darkred", zorder=6)
+        # Replanning on the move (docs/faster_replanning_plan_v2.md): the hand-over waypoint A
+        # of a splice; the plan up to it is the one it continues.
+        splice = s.get("splice_index", -1)
+        if 0 <= splice < len(path):
+            ax.plot(xs[splice], ys[splice], "D", color="purple", markersize=8, zorder=6,
+                    label="A (splice)")
 
     ax.plot(*s["start"], "go", markersize=10, label="Start")
     ax.plot(*s["goal"], "r*", markersize=15, label="Frontier" if s.get("frontier") else "Goal")

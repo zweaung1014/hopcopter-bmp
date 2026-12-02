@@ -3,6 +3,60 @@
 ## [Unreleased]
 
 ### Added
+- **A world for replanning on the move: `winding_corridor`** (2026-11-18; `scenarios.hpp`,
+  `worlds/crazysim_winding_corridor.sdf`, goal (14.5, 10.0)). A flat corridor, 2.2 m wide, in a
+  staircase of five legs and four turns, with the rest of the 17.5 × 13 m map solid wall 3 m tall
+  (above anything the LiDAR reaches). The LiDAR sees each leg only from near the turn into it, so a
+  run takes several frontier plans.
+  - **Shape.** Each 5 m step is longer than twice the width: a first layout (4 m steps, 2.4 m wide)
+    left a straight line of sight past every turn, and the known-map plan ran diagonally through
+    all of them. Every leg leads nearer the goal, because a frontier plan goes to the seen cell
+    nearest the goal and needs one 0.3 m nearer than the robot (a zigzag would strand it). The
+    legs are short, so FAST-LIO always has an end wall in view.
+  - **Checks.** The Gazebo walls match the map on all 22,750 cells. mapper_check passes: at planning
+    time 9 of the plan's landing cells are still unseen, and 99% of the floor is mapped by the end.
+    plan_check plans on its LiDAR map (landings within 3 mm), and replan_loop_check gives 17.1 s
+    with no hops in place on the way, against 21.2 s and 6 for `--stop`.
+  - **Gazebo, LiDAR map, seconds from the goal to arrival:**
+
+    | Mode | Runs | Time | Hops in place on the way |
+    |---|---|---|---|
+    | `stop` | 4 | 32, 33, 32, 33 s | 10, 10, 9, 11 (four frontier stops each) |
+    | `faster` | 5 | 21, 23, 23, 26, 22 s | 0, 0, 0, 3, 0 |
+
+    Faster mode's 3 hops in place in one run: two retries where a hop from 0.3 m off its waypoint
+    clipped a turn's corner, which hopcopter's clearance check blocked, and one stop where the map
+    had not shown the next leg yet. `data/winding_corridor_stop_vs_faster.png` plots them.
+- **Replanning on the move, FASTER-style** (`replan.mode:=faster`; docs/faster_replanning_plan_v2.md,
+  after Tordesillas et al., FASTER, T-RO 2021). The default stays `replan.mode:=stop`, today's
+  behaviour, until it has flown in Gazebo. Plans go where they always went: the goal if it is
+  standable, else the frontier cell nearest it (`plan_targets()`, shared with stop mode), with
+  the same search. Only the timing changes:
+  - **A plan every map update, while the robot flies.** A worker plans from a hand-over waypoint A
+    whose outgoing hop hopcopter decides only after the plan is expected to be ready (1.25 × the
+    last search time, FASTER's α), starting with the planned arrival into A
+    (`HoppingAStarPlanner::set_start_arrival`) rather than a hop in place.
+  - **Splices.** The new plan keeps the current one up to A (HopPlan `base_path_id`,
+    `splice_index`). hopcopter waits for each marker's HopPlan and adopts a splice without
+    re-syncing (`WaypointTracker.splice`), so the robot flies on. It refuses one that comes after
+    it committed past A; the planner sees that in the robot's decisions and reverts.
+  - **Late plans cost nothing.** A plan that misses its apex is dropped; the robot flies its plan
+    to its end and stops there, and the next plan starts there, as in stop mode. A search whose
+    plan changed meanwhile, or that the robot no longer needs because it hops in place, is
+    cancelled (`set_cancel`) so the next one can start. Cancelling merely late searches made
+    things worse: the search-time estimate never learned a search's real length, so each new A
+    was too close (on the stairs, five searches in a row were cancelled a hop later).
+  - **Offline closed loop.** `replan_loop_check` (hopcopter_perception) flies an idealized hopper
+    over the map mapper_check's simulated Mid-360 builds, with the node's own scheduler
+    (`replan_core.hpp`) and modelled search times. Faster mode against `--stop`, time from goal
+    to arrival: stairs 38.9 s against 50.5, lilypads 20.3 against 24.0, maze 20.1 against 21.0;
+    flat, low_wall, slope_30deg and cliff_gap the same. slanted_pads is reached in neither mode
+    (no plan from the start on its LiDAR map, as before). No splice was refused, and no landing
+    or arc met the real terrain wrongly. slope_30deg goes up the ramp in both modes.
+  - **plan_check** checks the moving start (it reproduces a pinned plan's own tail), the hand-over
+    timing, a plan and a splice (each the plan today's search makes, the splice's target today's
+    target from A), and planning again after a newer map discards a plan from a standstill.
+
 - **The planner cuts a plan instead of deleting it** (docs/replan_cut_plan.md; fix A of the
   stairs replan loop, docs/lidar_cell_memory_plan.md). On the stairs every plan was deleted
   0.3–1.7 s after it went out: a cell beside a riser read wrong when planned and was corrected a
@@ -651,6 +705,62 @@
   the Python reference. `validate_params` still passes (first-hop tan floor 0.833 < ceiling 1.0).
 
 ### Fixed
+- **Faster mode planned from the waypoint after a stop that landed elsewhere** (2026-11-18). When
+  the robot hops in place on its plan's end (no new plan came in time), the next plan started at
+  that waypoint. On winding_corridor a stop from 1.8 m/s bounced the robot 0.6 m back, 0.14 m from
+  a wall. The planned hop from the waypoint was blocked from there, and the robot retried twice,
+  held and replanned: ~5 s. Now a hop after a stop that lands more than `faster.off_plan` (0.35 m)
+  from its waypoint plans afresh from where the robot is, as stop mode always does (from
+  ApexDecision's `foot`). It goes to the same targets with the same search. plan_check checks it.
+- **Faster mode never declared a goal reached after a late DELETE** (2026-11-18). On winding_corridor
+  a map update moved a landing's ground 5.2 cm (over the re-check's 5 cm) on the last hops. The plan
+  was deleted, the robot hopped in place on the goal, and every plan from there failed with "the
+  start is the goal", retried forever. A search from where the robot stands that starts in the
+  goal's cell now counts as the goal reached. plan_check checks it.
+- **Replanning on the move stalled in Gazebo: searches took 8–32 s** (2026-11-17). On the
+  slope a plan from a standstill took 32 s (14,752 expansions, ~2.2 ms each with Gazebo, FAST-LIO
+  and other jobs on the CPU), the map had changed meanwhile, the re-check discarded it, and the
+  next search took as long; the robot hopped in place for 50 s. In the maze, after a cut the next
+  search ran for over 16 s. Nothing was dropped by mistake: each plan was waiting on a search.
+  Three changes, none of which changes a plan (`ballistic_parity_test` byte-identical,
+  `ballistic_plan_check --lidar-maps` output unchanged):
+  - **Threads** (`search.threads`, 6; docs/faster_planning.md E4): an expansion's landing cells
+    are checked in parallel and merged in the serial order. 2.5–2.7× on this machine (slope
+    9.5 → 3.8 s, cliff_gap 15.0 → 6.0 s offline, identical expansions).
+  - **The energy lower bound in the heuristic** (`search.energy_heuristic`, on; E1): every hop
+    costs at least κX + cZ, with the (κ, c) pairs computed from the robot's parameters
+    (`energy_bound_pairs()`). The same paths on the LiDAR maps of five worlds, no generated hop
+    below its bound in 18 M checks, and 1.4–3.6× fewer expansions (slope 14,269 → 6,166).
+  - **The search runs at `search.nice` 5.** In one cliff_gap run FAST-LIO's pose jumped 1.0 m
+    while a 6-thread search (and plan_check) ran at full priority; the map then read the platform
+    0.86 m low, the gap jump came up short, and the robot fell in. Behind FAST-LIO, the mapper
+    and Gazebo, FAST-LIO stayed within 8 cm in 15 of the 16 runs below.
+  Also in faster mode: the re-check no longer deletes a plan over the arc of a hop hopcopter has
+  already decided (it re-checks that one itself and raises the apex; a DELETE only made it drop
+  the path mid-flight, over the gap), and a plan released from a stop that equals the active one
+  is not published again (the slope run sent one splice five times). Headless Gazebo runs
+  (LiDAR map, `replan.mode:=faster`, time from the goal to arrival):
+
+  | World | threads + nice (2 runs) | + E1 (2 runs) |
+  |---|---|---|
+  | slope_30deg | 26, 26 s | 18, 16 s |
+  | cliff_gap | 52, 41 s | 32, 23 s |
+  | maze | 31, 30 s | 28, 19 s |
+  | low_wall | 10, 14 s | 7, 8 s |
+
+  Every run reached its goal (16 of 16). With E1, searches on the move take 0.01–1.8 s and a plan
+  from a standstill 0.4–3 s. `replan_loop_check` (offline): slope 47.0 → 14.2 s, cliff_gap
+  42.3 → 15.7, stairs 38.9 → 22.1, lilypads 20.3 → 11.3, maze 20.1 → 13.8, low_wall 7.8 → 6.0.
+  One cliff_gap run still saw FAST-LIO drift 0.28 m (the map read 0.25 m high), and arrived anyway.
+
+- **A first attempt at replanning on the move changed where plans go** (branch
+  `FASTER-attempt-1`, superseded). Its plans ended at "exits" scored by a 2D route through unseen
+  cells. On slope_30deg in Gazebo that route crossed the ramp's 1.1 m side wall through a strip of
+  unseen cells along its edge, and the robot hopped along the flat strip beside the ramp toward
+  the 2 m platform instead of up the ramp; the maze stopped working too. It was reverted. In the
+  same run the scheduler also stopped planning for good after a newer map discarded its first
+  plan (FAST-LIO's height had jumped 0.33 m); that fix is kept in the new scheduler.
+
 - **A perception node left over from an earlier launch duplicated the sensor streams**
   (docs/lidar_map_quality_plan.md, Fix 1). On 2026-11-10 `gz_truth_tf` and `lidar_sim_adapter`
   from an 18:48 launch kept running, so FAST-LIO got every scan and IMU sample twice, out of

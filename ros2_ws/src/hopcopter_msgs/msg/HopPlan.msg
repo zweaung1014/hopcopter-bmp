@@ -14,6 +14,11 @@ float64 start_tilt                # angle of start_axis from vertical [rad]
 
 PlannedHop[] hops                 # hops[i] lands on the marker's point i + 1
 
+# Replanning on the move (docs/faster_replanning_plan_v2.md). A splice keeps the path it
+# continues up to splice_index, so the robot can take it without stopping.
+float64 base_path_id              # the path this one continues (its marker's stamp); 0: a new path
+int32 splice_index                # waypoints 0..splice_index are base_path_id's; -1: not a splice
+
 # The model the plan was made with
 bool momentum_aware               # false: the reference search, whose leg
                                   # launches along the arc (alpha_leg = arc angle)

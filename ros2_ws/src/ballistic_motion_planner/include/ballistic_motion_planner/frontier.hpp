@@ -36,4 +36,13 @@ std::vector<std::pair<int, int>> frontier_candidates(
   std::pair<double, double> start, std::pair<double, double> goal,
   const FrontierParams & p = FrontierParams{});
 
+// The targets a search from `start` tries, in order (the node's choice since the LiDAR
+// map, shared with replanning on the move): the goal if it is standable, or on a hand-made
+// map; then, on a LiDAR map, up to `attempts` frontier candidates, nearest the goal first,
+// kept 0.5 m apart so a failed search is not repeated next door. Empty: nothing to plan to.
+std::vector<std::pair<double, double>> plan_targets(
+  const Map2D5 & map, const std::vector<uint8_t> & standable,
+  std::pair<double, double> start, std::pair<double, double> goal,
+  const FrontierParams & p, int attempts);
+
 }  // namespace ballistic

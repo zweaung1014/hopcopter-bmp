@@ -135,6 +135,61 @@ def test_goal_overshoot_returns_to_goal():
     assert (d.mode, d.land, d.aim_x) == ('retry', 2, 4.0)
 
 
+# --- Splices: a new path that keeps the current one up to its hand-over waypoint
+# (docs/faster_replanning_plan_v2.md) ---
+
+def test_splice_keeps_the_place_on_the_path():
+    t = WaypointTracker(reach=0.8)
+    t.set_path(STRAIGHT)
+    decide(t, 0.0, 0.0)                 # aim at WP1: the hop into it is committed
+    assert t.land == 1
+    new = STRAIGHT[:2] + [(3.5, 1.0, 0.75), (5.0, 1.0, 0.7)]
+    assert t.splice(new)
+    assert (t.land, t.retries, t.path) == (1, 0, new)
+    d = decide(t, 2.0, 0.0)             # lands on WP1: on along the new path
+    assert (d.mode, d.land, d.aim_x, d.aim_y) == ('track', 2, 3.5, 1.0)
+
+
+def test_splice_that_comes_too_late_is_refused():
+    t = WaypointTracker(reach=0.8)
+    t.set_path(STRAIGHT)
+    decide(t, 0.0, 0.0)
+    decide(t, 2.0, 0.0)                 # committed to WP2 already
+    assert t.land == 2
+    new = STRAIGHT[:2] + [(3.5, 1.0, 0.75)]
+    assert not t.splice(new)
+    assert t.path == STRAIGHT and t.land == 2
+
+
+def test_splice_keeps_a_retry():
+    t = WaypointTracker(reach=0.8, max_retries=2)
+    t.set_path(STRAIGHT)
+    decide(t, 0.0, 0.0)
+    decide(t, 0.9, 0.0)                 # missed WP1: retry it
+    assert (t.land, t.retries) == (1, 1)
+    assert t.splice(STRAIGHT[:2] + [(2.0, 2.0, 0.7)])
+    assert (t.land, t.retries) == (1, 1)
+
+
+def test_splice_from_the_end_of_a_path_carries_on():
+    """The robot hops in place on the last waypoint (goal) of a plan that stopped short; the
+    next plan continues from it."""
+    t = WaypointTracker(reach=0.8)
+    t.set_path(STRAIGHT[:2])
+    decide(t, 0.0, 0.0)
+    assert decide(t, 2.0, 0.0).mode == 'goal'
+    assert t.splice(STRAIGHT[:2] + [(4.0, 0.0, 0.7)])
+    d = decide(t, 2.0, 0.0)
+    assert (d.mode, d.land, d.aim_x) == ('track', 2, 4.0)
+
+
+def test_splice_without_a_place_is_a_new_path():
+    t = WaypointTracker(reach=0.8)
+    assert t.splice(STRAIGHT)
+    assert t.land is None and t.path == STRAIGHT
+    assert decide(t, 0.1, 0.0).land == 1
+
+
 def test_clear_hops_in_place_where_it_lands():
     t = WaypointTracker()
     t.hold_xy = (0.0, 0.0)

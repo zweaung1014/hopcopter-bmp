@@ -1,7 +1,8 @@
 # Making the planner faster
 
-Status: analysis and proposals, 2026-11-16. Nothing here is implemented, and no code in the repo
-was changed to write it. The numbers come from a scratch copy of the search (§8), run offline on
+Status: analysis and proposals, 2026-11-16. **Implemented 2026-11-17: E1 (`search.energy_heuristic`,
+`energy_bound_pairs()`) and E4 (`search.threads`, a thread pool, not OpenMP), both exact (CHANGELOG,
+Fixed).** The rest is not implemented. The numbers come from a scratch copy of the search (§8), run offline on
 this machine (Core Ultra 7 155H) on 49 searches:
 - the 8 worlds' known maps, from the start to the README goal;
 - the LiDAR map each world has when its first plan is made (`mapper_check --map-out`);

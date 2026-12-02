@@ -1,3 +1,6 @@
+> **Superseded (2026-11-17)** by `faster_replanning_plan_v2.md`. This plan's exits and 2D
+> cost-to-go changed where plans go; attempt 1 is kept on branch `FASTER-attempt-1`.
+
 # FASTER-style replanning on the move: plan
 
 Status: plan, 2026-11-16. No code changed. Source: `docs/references/FASTER.pdf` (Tordesillas et al.,

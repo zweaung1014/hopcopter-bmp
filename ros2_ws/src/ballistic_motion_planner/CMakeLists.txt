@@ -31,10 +31,20 @@ add_library(ballistic_core STATIC
   src/map2d5.cpp
   src/ballistic_physics.cpp
   src/hopping_astar.cpp
-  src/frontier.cpp)
+  src/frontier.cpp
+  src/replan_core.cpp)
 target_compile_features(ballistic_core PUBLIC cxx_std_17)
 target_include_directories(ballistic_core PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+# The planner core for other packages: hopcopter_perception's replan_loop_check runs the
+# replanning loop offline against its simulated LiDAR (docs/faster_replanning_plan_v2.md).
+set_target_properties(ballistic_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+install(DIRECTORY include/ DESTINATION include)
+install(TARGETS ballistic_core EXPORT export_${PROJECT_NAME}
+  ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
+ament_export_targets(export_${PROJECT_NAME})
+ament_export_include_directories(include)
 
 add_executable(ballistic_planner_node src/ballistic_planner_node.cpp)
 target_link_libraries(ballistic_planner_node ballistic_core)

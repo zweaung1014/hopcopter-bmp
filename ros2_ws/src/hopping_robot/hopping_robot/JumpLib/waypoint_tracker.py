@@ -51,6 +51,28 @@ class WaypointTracker:
         self.retries = 0
         self.holding = False
 
+    def splice(self, path, tol=0.01):
+        """A new path that continues the current one (a splice, docs/faster_replanning_plan_v2.md).
+
+        If it keeps the current path's waypoints up to the one the robot is committed to
+        (land), take it and keep the place on the path (land, retries): no re-sync. Returns
+        False and changes nothing if it does not: the robot already committed past where the
+        new path starts to differ (the splice came too late). Without a place on the path yet,
+        or while holding, it is an ordinary new path (set_path)."""
+        new = [(float(x), float(y), float(h)) for x, y, h in path]
+        if self.land is None or self.holding or not self.path:
+            self.set_path(new)
+            return True
+        k = self.land
+        if k >= len(new) or k >= len(self.path):
+            return False
+        for i in range(k + 1):
+            if (abs(new[i][0] - self.path[i][0]) > tol
+                    or abs(new[i][1] - self.path[i][1]) > tol):
+                return False
+        self.path = new
+        return True
+
     def clear(self):
         """Drop the path and hop in place where the robot next lands."""
         self.path = []

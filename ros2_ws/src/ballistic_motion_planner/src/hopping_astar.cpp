@@ -3,8 +3,13 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <queue>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -23,6 +28,104 @@ constexpr int kBinMax = 63;   // bin <= 30 at speed_bin = 0.25)
 constexpr int kMaxBankBins = 8;
 constexpr uint64_t kStop = ~0ull;  // momentum_aware: the terminal state, stopped at the goal
 }
+
+// A fixed set of threads that run f(i, worker) for i in [0, n): the caller is worker 0.
+// Each item goes to one worker; items are taken in chunks from a shared counter.
+class WorkerPool
+{
+public:
+  explicit WorkerPool(int threads)
+  {
+    for (int w = 1; w < threads; ++w) {
+      workers_.emplace_back([this, w] {loop(w);});
+    }
+  }
+  ~WorkerPool()
+  {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      stop_ = true;
+    }
+    cv_.notify_all();
+    for (auto & t : workers_) {
+      t.join();
+    }
+  }
+  int size() const {return static_cast<int>(workers_.size()) + 1;}
+  void run(size_t n, const std::function<void(size_t, int)> & f)
+  {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      f_ = &f;
+      n_ = n;
+      next_.store(0);
+      active_ = static_cast<int>(workers_.size());
+      error_ = nullptr;
+      ++gen_;
+    }
+    cv_.notify_all();
+    drain(0);
+    std::unique_lock<std::mutex> lk(m_);
+    done_cv_.wait(lk, [this] {return active_ == 0;});
+    f_ = nullptr;
+    if (error_) {
+      std::rethrow_exception(error_);
+    }
+  }
+
+private:
+  void drain(int w)
+  {
+    constexpr size_t kChunk = 8;
+    for (;;) {
+      const size_t b = next_.fetch_add(kChunk);
+      if (b >= n_) {
+        return;
+      }
+      const size_t e = std::min(b + kChunk, n_);
+      try {
+        for (size_t i = b; i < e; ++i) {
+          (*f_)(i, w);
+        }
+      } catch (...) {
+        std::lock_guard<std::mutex> lk(m_);
+        if (!error_) {
+          error_ = std::current_exception();
+        }
+      }
+    }
+  }
+  void loop(int w)
+  {
+    uint64_t seen = 0;
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lk(m_);
+        cv_.wait(lk, [&] {return stop_ || gen_ != seen;});
+        if (stop_) {
+          return;
+        }
+        seen = gen_;
+      }
+      drain(w);
+      std::lock_guard<std::mutex> lk(m_);
+      if (--active_ == 0) {
+        done_cv_.notify_one();
+      }
+    }
+  }
+
+  std::vector<std::thread> workers_;
+  std::mutex m_;
+  std::condition_variable cv_, done_cv_;
+  const std::function<void(size_t, int)> * f_ = nullptr;
+  size_t n_ = 0;
+  std::atomic<size_t> next_{0};
+  int active_ = 0;
+  uint64_t gen_ = 0;
+  bool stop_ = false;
+  std::exception_ptr error_;
+};
 
 void validate_params(const PlannerParams & p)
 {
@@ -44,6 +147,9 @@ void validate_params(const PlannerParams & p)
       "the binding standability limit (plan() returns nothing on graded maps)");
   }
 
+  if (p.threads < 1 || p.threads > 64) {
+    fail("threads must be in [1, 64]");
+  }
   if (p.bank_bins < 0 || p.bank_bins > kMaxBankBins) {
     fail("bank_bins must be in [0, " + std::to_string(kMaxBankBins) + "]");
   }
@@ -97,6 +203,8 @@ PlannerParams robot_params()
   p.min_apex = 0.7;
   p.V_g_max = std::sqrt(2.0 * p.g * 2.0);
   p.V_max = std::sqrt(p.eta * p.V_g_max * p.V_g_max + 2.0 * p.e_inject_max / p.mass);
+  p.threads = 6;                      // the same plan, ~2.5x sooner (Gazebo shares the CPU)
+  p.energy_heuristic = true;          // the same plan, fewer expansions (faster_planning.md E1)
   return p;
 }
 
@@ -150,7 +258,105 @@ double HoppingAStarPlanner::heuristic(int row, int col) const
 {
   const auto [x1, y1] = map_.grid_to_world(row, col);
   const auto [x2, y2] = map_.grid_to_world(goal_cell_.first, goal_cell_.second);
-  return std::hypot(x1 - x2, y1 - y2);
+  const double d = std::hypot(x1 - x2, y1 - y2);
+  double h = d;
+  if (!energy_pairs_.empty()) {
+    const double dz = goal_z_ - map_.at(row, col);
+    for (const auto & [kappa, c] : energy_pairs_) {
+      h = std::max(h, kappa * d + c * dz);
+    }
+  }
+  return h;
+}
+
+std::vector<std::pair<double, double>> energy_bound_pairs(
+  const PlannerParams & p, double v_lo, double v_hi)
+{
+  // docs/faster_planning.md, E1. A hop of length X and rise Z from an arrival at v_in (a
+  // speed bin's speed) costs X + w (e_inject + max(0, ke_in - ke_out)), and
+  //  (a) e_inject + the speed lost >= (1 - eta) m v_in^2 / 2 + m g Z - delta, delta the most
+  //      that rounding the landing speed to its bin can add;
+  //  (b) e_inject >= m (v_s,min^2 - eta v_in^2) / 2, v_s,min the slowest takeoff reaching
+  //      (X, Z) under the apex rule.
+  // F(X, Z) = the least over v_in in [v_lo, v_hi] of max(0, (a), (b)) bounds every hop's
+  // energy, and for each c, kappa = the least of (X + w F - c Z) / X over a grid of (X, Z)
+  // (less a margin for the grid) makes kappa X + c Z <= every hop's cost. Summed along a
+  // path: cost >= kappa d + c (z_goal - z), admissible and consistent.
+  struct Key
+  {
+    double v[11];
+    bool operator==(const Key & o) const {return std::equal(v, v + 11, o.v);}
+  };
+  static std::mutex m;
+  static std::vector<std::pair<Key, std::vector<std::pair<double, double>>>> cache;
+  const Key key{{p.mass, p.g, p.eta, p.w_energy, p.min_apex, p.V_g_max, p.V_max, p.speed_bin,
+    p.e_inject_max, v_lo, v_hi}};
+  {
+    std::lock_guard<std::mutex> lk(m);
+    for (const auto & [k, pairs] : cache) {
+      if (k == key) {
+        return pairs;
+      }
+    }
+  }
+  const double mass = p.mass, g = p.g, eta = p.eta, w = p.w_energy;
+  const double delta = 0.5 * mass * (p.speed_bin * p.V_g_max + 0.25 * p.speed_bin * p.speed_bin);
+  const double vmax2 = p.V_max * p.V_max;
+  auto F = [&](double X, double Z) {
+      double T = min_energy_tan(X, Z);
+      if (const auto Ta = min_apex_tan(X, Z, p.min_apex)) {
+        T = std::max(T, *Ta);
+      }
+      const double v2 = g * X * X * (1.0 + T * T) / (2.0 * (X * T - Z));
+      if (!(v2 <= vmax2)) {
+        return std::numeric_limits<double>::quiet_NaN();  // no hop reaches (X, Z)
+      }
+      // (a) grows with v_in and (b) shrinks: the least of their max is where they cross
+      const double vc = std::clamp(
+        std::sqrt(std::max(0.0, v2 - 2.0 * g * Z + 2.0 * delta / mass)), v_lo, v_hi);
+      const double a = 0.5 * mass * (1.0 - eta) * vc * vc + mass * g * Z - delta;
+      const double b = 0.5 * mass * (v2 - eta * vc * vc);
+      return std::max({0.0, a, b});
+    };
+  constexpr double kStep = 0.01, kMargin = 0.005;
+  const double x_max = vmax2 / g + 0.5;          // past the longest hop
+  const double z_max = vmax2 / (2.0 * g) + 0.1;  // past the highest rise
+  const double z_min = -6.0;                     // deeper drops only raise (X + wF - cZ) / X
+  const double cs[] = {2.0, 4.0, 6.0};
+  double kappa[3] = {std::numeric_limits<double>::infinity(),
+    std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+  for (double X = kStep; X <= x_max; X += kStep) {
+    for (double Z = z_min; Z <= z_max; Z += kStep) {
+      const double f = F(X, Z);
+      if (std::isnan(f)) {
+        continue;
+      }
+      for (int i = 0; i < 3; ++i) {
+        kappa[i] = std::min(kappa[i], (X + w * f - cs[i] * Z) / X);
+      }
+    }
+  }
+  std::vector<std::pair<double, double>> pairs;
+  for (int i = 0; i < 3; ++i) {
+    if (kappa[i] - kMargin > 1.0) {  // else no tighter than the distance alone
+      pairs.emplace_back(kappa[i] - kMargin, cs[i]);
+    }
+  }
+  std::lock_guard<std::mutex> lk(m);
+  cache.emplace_back(key, pairs);
+  return pairs;
+}
+
+void HoppingAStarPlanner::set_start_arrival(const StartArrival & a)
+{
+  start_arrival_ = a;
+  v_g_initial_ = a.v_g;
+  Hop h{};
+  h.heading = a.heading;
+  h.v_h = a.v_h;
+  h.v_g = a.v_g;
+  h.beta = std::atan2(std::sqrt(std::max(0.0, a.v_g * a.v_g - a.v_h * a.v_h)), a.v_h);
+  start_hop_ = h;
 }
 
 std::optional<std::vector<std::pair<double, double>>> HoppingAStarPlanner::plan()
@@ -259,8 +465,23 @@ void HoppingAStarPlanner::for_each_target(
 {
   const auto [cx, cy] = map_.grid_to_world(cur_row, cur_col);
 
-  std::unordered_set<uint64_t> attempted;
-  attempted.insert(static_cast<uint64_t>(cur_row) * map_.cols() + cur_col);
+  // The cells tried this call: stamped with a fresh mark (a set's order-free dedup).
+  if (visited_.size() != static_cast<size_t>(map_.rows()) * map_.cols()) {
+    visited_.assign(static_cast<size_t>(map_.rows()) * map_.cols(), 0);
+    mark_ = 0;
+  }
+  if (++mark_ == 0) {
+    std::fill(visited_.begin(), visited_.end(), 0);
+    mark_ = 1;
+  }
+  auto attempt = [&](uint64_t key) {
+      if (visited_[key] == mark_) {
+        return false;
+      }
+      visited_[key] = mark_;
+      return true;
+    };
+  attempt(static_cast<uint64_t>(cur_row) * map_.cols() + cur_col);
 
   // Lattice spacing widens as sqrt(radius/ref) beyond the reference radius so
   // candidate count grows ~linearly with radius, not quadratically.
@@ -290,7 +511,7 @@ void HoppingAStarPlanner::for_each_target(
 
       const auto [nb_row, nb_col] = map_.world_to_grid(tx, ty);
       const uint64_t cell_key = static_cast<uint64_t>(nb_row) * map_.cols() + nb_col;
-      if (!attempted.insert(cell_key).second) {continue;}
+      if (!attempt(cell_key)) {continue;}
 
       visit(nb_row, nb_col);
     }
@@ -300,7 +521,7 @@ void HoppingAStarPlanner::for_each_target(
   const auto [gx, gy] = map_.grid_to_world(goal_cell_.first, goal_cell_.second);
   const uint64_t goal_key =
     static_cast<uint64_t>(goal_cell_.first) * map_.cols() + goal_cell_.second;
-  if (std::hypot(gx - cx, gy - cy) <= hop_radius && attempted.count(goal_key) == 0) {
+  if (std::hypot(gx - cx, gy - cy) <= hop_radius && visited_[goal_key] != mark_) {
     visit(goal_cell_.first, goal_cell_.second);
   }
 }
@@ -435,11 +656,25 @@ std::optional<std::vector<std::pair<double, double>>> HoppingAStarPlanner::plan_
   n_tilt_rejects_ = 0;
   n_push_rejects_ = 0;
   recheck_failed_ = false;
+  cancelled_ = false;
   path_hops_.clear();
   path_stances_.clear();
 
-  const uint64_t start = make_state(
-    start_cell_.first, start_cell_.second, speed_bin_index(v_g_initial_));
+  const int start_bin = speed_bin_index(v_g_initial_);
+  if (start_bin > kBinMax) {
+    return std::nullopt;  // an arrival faster than the state encoding holds
+  }
+  const uint64_t start = make_state(start_cell_.first, start_cell_.second, start_bin);
+  if (p_.energy_heuristic) {
+    // Every state's speed is the start's or a landing's: a landing falls at least min_apex
+    // and at most V_g_max (one bin of slack each way).
+    const double v_lo = p_.speed_bin * std::min(
+      std::floor(std::sqrt(2.0 * p_.g * p_.min_apex) / p_.speed_bin) - 1.0, start_bin * 1.0);
+    const double v_hi = p_.speed_bin * std::max(
+      std::ceil(p_.V_g_max / p_.speed_bin) + 1.0, start_bin * 1.0);
+    energy_pairs_ = energy_bound_pairs(p_, std::max(v_lo, 0.0), v_hi);
+    goal_z_ = map_.at(goal_cell_.first, goal_cell_.second);
+  }
 
   struct Entry
   {
@@ -495,11 +730,17 @@ std::optional<std::vector<std::pair<double, double>>> HoppingAStarPlanner::plan_
       continue;  // stale entry
     }
     ++n_expansions_;
+    if (cancel_ && (n_expansions_ & 63) == 0 && cancel_->load(std::memory_order_relaxed)) {
+      cancelled_ = true;
+      return std::nullopt;
+    }
 
     std::optional<Hop> arrival;
     const auto cf = came_from.find(current);
     if (cf != came_from.end()) {
       arrival = cf->second.second;
+    } else if (start_hop_) {
+      arrival = *start_hop_;  // the start, on the move
     }
     const Hop * arr = arrival ? &*arrival : nullptr;
 
@@ -546,9 +787,10 @@ Vec3 HoppingAStarPlanner::arrival_velocity(const Hop * arrival, double v_g_in) c
 }
 
 std::optional<Interval> HoppingAStarPlanner::momentum_interval(
-  int cur_row, int cur_col, double current_z, int nb_row, int nb_col, double v_g_in)
+  int cur_row, int cur_col, double current_z, int nb_row, int nb_col, double v_g_in,
+  Counts & k) const
 {
-  ++n_edge_checks_;
+  ++k.edge_checks;
   const double neighbor_z = map_.at(nb_row, nb_col);
 
   // (a) Stance gate — also rejects OBSTACLE cells outright.
@@ -582,7 +824,7 @@ std::optional<Interval> HoppingAStarPlanner::momentum_interval(
   if (!alpha_c || *alpha_c > interval->second) {
     return std::nullopt;
   }
-  ++n_edges_accepted_;
+  ++k.edges_accepted;
   return Interval{std::max(interval->first, *alpha_c), interval->second};
 }
 
@@ -606,8 +848,21 @@ void HoppingAStarPlanner::momentum_neighbors(
   // least beta_stop.
   const double beta_stop = 0.5 * M_PI - p_.tau_max / (1.0 - 1.0 / p_.k2);
 
+  // The landing cells in the serial order; each one's hops go to its own slot, and the
+  // slots are merged in that order, so any thread count gives the serial result.
+  targets_.clear();
   for_each_target(cur_row, cur_col, hop_radius, [&](int nb_row, int nb_col) {
-      const auto iv = momentum_interval(cur_row, cur_col, current_z, nb_row, nb_col, v_g_in);
+      targets_.emplace_back(nb_row, nb_col);
+    });
+  if (slots_.size() < targets_.size()) {
+    slots_.resize(targets_.size());
+  }
+  auto eval = [&](size_t ti, Counts & k) {
+      const int nb_row = targets_[ti].first;
+      const int nb_col = targets_[ti].second;
+      Slot & slot = slots_[ti];
+      slot.n = 0;
+      const auto iv = momentum_interval(cur_row, cur_col, current_z, nb_row, nb_col, v_g_in, k);
       if (!iv) {
         return;
       }
@@ -620,7 +875,7 @@ void HoppingAStarPlanner::momentum_neighbors(
         // The landing's descent angle: tan(beta) = tan(alpha) - 2Z/X.
         alpha_floor = std::max(alpha_floor, std::atan(std::tan(beta_stop) + 2.0 * Z / X));
         if (alpha_floor > alpha_max) {
-          ++n_tilt_rejects_;
+          ++k.tilt_rejects;
           return;
         }
       }
@@ -659,7 +914,7 @@ void HoppingAStarPlanner::momentum_neighbors(
         const double s = std::sqrt(1.0 - c * c);
         const Stance st = stance(v_in, {c * ux, c * uy, s}, p_.k2);
         if (st.tilt > p_.tau_max) {
-          ++n_tilt_rejects_;
+          ++k.tilt_rejects;
           continue;
         }
         // One push must make up the planned apex for any arrival speed in this
@@ -671,7 +926,7 @@ void HoppingAStarPlanner::momentum_neighbors(
         if (v_z0_lo2 <= 0.0 ||
           0.5 * (v_z_arc2 - v_z0_lo2) > push_capacity(std::sqrt(v_z0_lo2), p_.push, p_.g))
         {
-          ++n_push_rejects_;
+          ++k.push_rejects;
           continue;
         }
 
@@ -691,10 +946,42 @@ void HoppingAStarPlanner::momentum_neighbors(
         hop.v_leg = v_leg;
         hop.v_h = v_h;
         hop.beta = std::atan2(std::sqrt(std::max(0.0, hop.v_g * hop.v_g - v_h * v_h)), v_h);
-        out.push_back({make_state(nb_row, nb_col, speed_bin_index(hop.v_g)),
-            edge_cost(cur_row, cur_col, nb_row, nb_col, hop), hop});
+        slot.nb[slot.n++] = {make_state(nb_row, nb_col, speed_bin_index(hop.v_g)),
+          edge_cost(cur_row, cur_col, nb_row, nb_col, hop), hop};
       }
-    });
+    };
+
+  const size_t n = targets_.size();
+  Counts total;
+  if (p_.threads > 1 && n >= 64) {
+    if (!pool_) {
+      pool_ = std::make_shared<WorkerPool>(p_.threads);
+    }
+    struct alignas(64) Padded  // one cache line per worker: no false sharing
+    {
+      Counts c;
+    };
+    std::vector<Padded> counts(static_cast<size_t>(pool_->size()));
+    pool_->run(n, [&](size_t ti, int w) {eval(ti, counts[static_cast<size_t>(w)].c);});
+    for (const auto & [c] : counts) {
+      total.edge_checks += c.edge_checks;
+      total.edges_accepted += c.edges_accepted;
+      total.tilt_rejects += c.tilt_rejects;
+      total.push_rejects += c.push_rejects;
+    }
+  } else {
+    for (size_t ti = 0; ti < n; ++ti) {
+      eval(ti, total);
+    }
+  }
+  n_edge_checks_ += total.edge_checks;
+  n_edges_accepted_ += total.edges_accepted;
+  n_tilt_rejects_ += total.tilt_rejects;
+  n_push_rejects_ += total.push_rejects;
+  for (size_t ti = 0; ti < n; ++ti) {
+    const Slot & slot = slots_[ti];
+    out.insert(out.end(), slot.nb, slot.nb + slot.n);
+  }
 }
 
 std::vector<std::pair<double, double>> HoppingAStarPlanner::reconstruct(
@@ -741,6 +1028,11 @@ void HoppingAStarPlanner::annotate_path(const std::vector<std::pair<double, doub
   }
   path_stances_.clear();
   Vec3 v_in{0.0, 0.0, -1.0};  // the start: hopping in place
+  if (start_arrival_) {
+    const auto & a = *start_arrival_;
+    const double v_z = std::sqrt(std::max(0.0, a.v_g * a.v_g - a.v_h * a.v_h));
+    v_in = {a.v_h * std::cos(a.heading), a.v_h * std::sin(a.heading), -v_z};
+  }
   for (const auto & h : path_hops_) {
     const double c = std::cos(h.alpha_leg);
     path_stances_.push_back(stance(

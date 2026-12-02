@@ -55,7 +55,15 @@ ament_target_dependencies(lio_anchor
 add_executable(mapper_check src/mapper_check_main.cpp)
 target_link_libraries(mapper_check elevation_mapper_core elevation_map_publisher::scenarios)
 
+# Offline closed loop of replanning on the move (docs/faster_replanning_plan_v2.md): the
+# planner's replanning core flown by an idealized hopper over this simulated LiDAR's map.
+find_package(ballistic_motion_planner REQUIRED)
+add_executable(replan_loop_check src/replan_loop_check_main.cpp)
+target_link_libraries(replan_loop_check elevation_mapper_core elevation_map_publisher::scenarios
+  ballistic_motion_planner::ballistic_core)
+
 install(TARGETS lidar_elevation_mapper lidar_sim_adapter gz_truth_tf lio_anchor mapper_check
+  replan_loop_check
   DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/plot_elevation_map.py scripts/lio_report.py scripts/map_report.py
   DESTINATION lib/${PROJECT_NAME})

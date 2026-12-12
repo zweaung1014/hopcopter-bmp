@@ -23,7 +23,8 @@ import matplotlib.patches as mpatches  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-DEFAULT_DIR = "/home/zweminhtetaung/hopcopter-bmp/data/data_ballistic_planner/vis_planned_path"
+# HOPCOPTER_DATA_DIR overrides the data root (default ~/hopcopter-bmp/data)
+DEFAULT_DIR = os.path.join(os.environ.get('HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')), 'data_ballistic_planner/vis_planned_path')
 OBSTACLE = -1.0
 
 

@@ -316,6 +316,12 @@ class CrazyflieServer(Node):
                 FullState, name +
                 "/cmd_full_state", partial(self._cmd_full_state_changed, uri=uri), 10
             )
+            # hopcopter-bmp: one robot's external pose (its orientation, as the hopcopter's
+            # reference sent it), without a motion_capture_tracking node (docs/hardware_plan.md)
+            self.create_subscription(
+                PoseStamped, name +
+                "/ext_pose", partial(self._ext_pose_changed, uri=uri), 10
+            )
             qos_profile = QoSProfile(reliability =QoSReliabilityPolicy.BEST_EFFORT,
                 history=QoSHistoryPolicy.KEEP_LAST,
                 depth=1,
@@ -1104,6 +1110,17 @@ class CrazyflieServer(Node):
                 else:
                     self.swarm._cfs[uri].cf.extpos.send_extpose(
                         x, y, z, quat.x, quat.y, quat.z, quat.w)
+
+    def _ext_pose_changed(self, msg, uri=""):
+        """
+        Topic update callback to send one robot's external pose (position and orientation, or
+            position only when the quaternion is NaN), as _poses_changed does for /poses
+        """
+        p, q = msg.pose.position, msg.pose.orientation
+        if isnan(q.x):
+            self.swarm._cfs[uri].cf.extpos.send_extpos(p.x, p.y, p.z)
+        else:
+            self.swarm._cfs[uri].cf.extpos.send_extpose(p.x, p.y, p.z, q.x, q.y, q.z, q.w)
 
     def _cmd_vel_legacy_changed(self, msg, uri=""):
         """

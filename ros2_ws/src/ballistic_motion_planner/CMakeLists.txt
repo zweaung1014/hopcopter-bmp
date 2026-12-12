@@ -56,4 +56,7 @@ install(TARGETS ballistic_planner_node ballistic_parity_test ballistic_plan_chec
 install(PROGRAMS scripts/visualize_planned_path.py
   DESTINATION lib/${PROJECT_NAME})
 
+# The real robot's parameters (docs/hardware_plan.md)
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
+
 ament_package()

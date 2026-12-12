@@ -1,7 +1,8 @@
 // ROS 2 node wrapping the ballistic hopping A* core.
 //
 // Subscribes:  /elevation_map  (grid_map_msgs/GridMap, transient_local)
-//              /cf_1/pose      (geometry_msgs/PoseStamped, live start)
+//              /cf_1/pose      (geometry_msgs/PoseStamped, live start; topics.pose:
+//                /hopcopter/pose on the real robot, docs/hardware_plan.md)
 //              /goal_pose      (geometry_msgs/PoseStamped, one-shot trigger)
 // Publishes:   /ballistic_hop_plan         (hopcopter_msgs/HopPlan: each hop's
 //                takeoff and the stance into it; just before the marker pair,
@@ -68,6 +69,17 @@ namespace
 {
 constexpr int kPathMarkerId = 400;  // hopcopter accepts only this id
 constexpr double kDeg = M_PI / 180.0;
+
+// The data root: $HOPCOPTER_DATA_DIR, else ~/hopcopter-bmp/data
+std::string dataRoot()
+{
+  const char * dir = std::getenv("HOPCOPTER_DATA_DIR");
+  if (dir && *dir) {
+    return dir;
+  }
+  const char * home = std::getenv("HOME");
+  return std::string(home ? home : ".") + "/hopcopter-bmp/data";
+}
 
 geometry_msgs::msg::Vector3 toVector3(const ballistic::Vec3 & v)
 {
@@ -166,6 +178,10 @@ public:
     const auto map_topic = declare_parameter("topics.map", std::string("/elevation_map"));
     const auto traj_topic = declare_parameter("topics.trajectory", std::string("/ballistic_trajectory"));
     const auto plan_topic = declare_parameter("topics.hop_plan", std::string("/ballistic_hop_plan"));
+    // The robot's pose for the start of a plan: the firmware's estimate in the sim, hopcopter_state's
+    // (Vicon or FAST-LIO) on the real robot
+    pose_topic_ = declare_parameter("topics.pose", std::string("/cf_1/pose"));
+    csv_dir_ = declare_parameter("output.data_dir", dataRoot() + "/data_ballistic_planner");
 
     // Each check guards a silent plan-returns-nothing failure.
     ballistic::validate_params(p_);
@@ -182,7 +198,7 @@ public:
         map_changed_ = true;
       });
     pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
-      "/cf_1/pose", rclcpp::SensorDataQoS(),
+      pose_topic_, rclcpp::SensorDataQoS(),
       [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
         robot_x_ = msg->pose.position.x;
         robot_y_ = msg->pose.position.y;
@@ -202,7 +218,6 @@ public:
       });
     replan_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {replanStep();});
 
-    csv_dir_ = "/home/zweminhtetaung/hopcopter-bmp/data/data_ballistic_planner";
     std::error_code ec;
     std::filesystem::create_directories(csv_dir_, ec);
     if (ec) {
@@ -225,9 +240,9 @@ public:
     }
 
     RCLCPP_INFO(get_logger(),
-      "Ballistic planner ready (%s search). Waiting for %s and /cf_1/pose; "
+      "Ballistic planner ready (%s search). Waiting for %s and %s; "
       "plans once per /goal_pose.",
-      p_.momentum_aware ? "momentum-aware" : "reference", map_topic.c_str());
+      p_.momentum_aware ? "momentum-aware" : "reference", map_topic.c_str(), pose_topic_.c_str());
   }
 
 private:
@@ -255,8 +270,8 @@ private:
       return;
     }
     if (!have_pose_) {
-      RCLCPP_WARN(get_logger(), "Goal received but no /cf_1/pose yet — ignoring. "
-        "Re-publish the goal once the pose is up.");
+      RCLCPP_WARN(get_logger(), "Goal received but no %s yet — ignoring. "
+        "Re-publish the goal once the pose is up.", pose_topic_.c_str());
       return;
     }
     goal_x_ = msg.pose.position.x;
@@ -726,7 +741,7 @@ private:
           sy = decision_.aim.y;
         } else {
           RCLCPP_WARN(get_logger(), "No in-place hop reported %.1f s after the DELETE: replanning "
-            "from /cf_1/pose", since_delete);
+            "from %s", since_delete, pose_topic_.c_str());
         }
         if (!planAndPublish(sx, sy, "replan: " + replan_reason_) && failed_plans_ == 0) {
           ++failed_plans_;  // refused before searching (off the map, unseen start, ...)
@@ -1313,6 +1328,7 @@ private:
   double hover_offset_;
   bool render_png_;
   std::string csv_dir_;
+  std::string pose_topic_;
   std::string planning_csv_dir_;
   std::string vis_dir_;
 

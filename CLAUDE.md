@@ -13,6 +13,12 @@ roll/pitch/yaw/thrust through a hop cycle. **The robot HOPS** — it is airborne
 waypoints and the controller works in phases, so almost every timing question ("when is a
 waypoint chosen?") resolves to "at a particular jumping state."
 
+**This branch (`hardware`) also runs it on the real robot** (docs/hardware_plan.md; README,
+"Running on Hardware"): Vicon, or FAST-LIO fused with the IMU, for the state
+(`hopcopter_state`), the real Mid-360, crazyswarm2 over the radio, and an operator gate (Start,
+emergency stop, watchdogs). The sim's values stay the code's defaults; the robot's are in YAML
+files and `hardware.launch.py`.
+
 ### How planning works
 
 The shipped pipeline plans on a **2.5D elevation map** — a grid of elevations where each move
@@ -38,15 +44,17 @@ been **removed** — do not reintroduce it.
 Everything is one flat git repo — there are **no submodules**. `crazyflie-firmware/`,
 `crazyflie-lib-python/`, `crazyflie-clients-python/`, and `ros2_ws/src/crazyswarm2/` are
 vendored upstream trees, checked in and locally modified (notably the Gazebo model and world
-under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code is:
+under `crazyflie-firmware/tools/crazyflie-simulation/`, and crazyswarm2's `crazyflie_server.py`,
+which takes a `<name>/ext_pose`, with the robot's `config/crazyflies_hw.yaml`). The project's own
+code is:
 
 | Path | What it is |
 |---|---|
 | `ros2_ws/src/ballistic_motion_planner/` | C++ hopping-aware A* planner (`ballistic_planner_node`) |
 | `ros2_ws/src/hopcopter_msgs/` | `HopPlan` / `PlannedHop` messages: each planned hop's takeoff |
 | `ros2_ws/src/elevation_map_publisher/` | C++ publisher of the known 2.5D `/elevation_map` (`elevation_map_publisher_node`); the scenarios' maps in a header (`scenarios.hpp`) |
-| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check` |
-| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib` |
+| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check`. On the robot: `hopcopter_state`, `state_check`, `hardware.launch.py`, `config/{hardware.yaml,fast_lio_hw.yaml,mid360_hw.json}`, and `patches/` (FAST-LIO's) |
+| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib`; `config/hopcopter_hw.yaml` (the robot's parameters) |
 | `ros2_ws/src/nlp_goal_interface/` | Python Claude-powered goal parser (`nlp_goal_node`) |
 | `ros2_ws/src/tf_transform_broadcast/` | Python TF broadcaster |
 | `ros2_ws/src/tutorial_interfaces/`, `pc2tocustom/` | Livox custom point messages (legacy path, not in the live pipeline) |
@@ -73,7 +81,12 @@ exact commands in order (Gazebo SITL → cflib server → IMU/odom `ros_gz_bridg
 five: Gazebo with `-H`, the cflib server, `ros2 launch hopcopter_perception lidar_mapping.launch.py
 scenario:=<world>` (in place of the bridges and the map publisher), the planner and hopcopter.
 FAST-LIO and the Livox driver are overlays outside the repo: source `/opt/ros/humble` →
-`~/ws_livox/install` → `~/fastlio_ws/install` → `ros2_ws/install` (FAST_LIO_ROS2 at `18418bc`).
+`~/ws_livox/install` → `~/fastlio_ws/install` → `ros2_ws/install` (FAST_LIO_ROS2 at `18418bc`;
+on the robot with `hopcopter_perception/patches/fast_lio_ros2_hopcopter.patch` applied). On the
+real robot it takes four terminals: `crazyflie_server` with `crazyflies_hw.yaml` and
+`teleop:=False`, `ros2 launch hopcopter_perception hardware.launch.py state:=vicon|lio
+map:=known|lidar`, and the planner and hopcopter with `--params-file` their `*_hw.yaml` (README,
+"Running on Hardware").
 Nothing starts moving
 until **Play** is pressed in the Gazebo GUI. A goal then goes in either by publishing
 `/goal_pose` directly or by running `nlp_goal_node`.
@@ -81,11 +94,12 @@ until **Play** is pressed in the Gazebo GUI. A goal then goes in either by publi
 There is **no test suite for the simulation**. The `test/` directories in the Python packages
 contain the stock ament flake8/pep257/copyright linters, plus hopping_robot's
 `test_waypoint_tracker.py`, `test_push_controller.py`, `test_takeoff_solver.py`, `test_touchdown.py` and `test_heading.py`. Run them with
-`cd ros2_ws/src/hopping_robot && /usr/bin/python3 -B -m pytest -p no:cacheprovider test/test_waypoint_tracker.py test/test_push_controller.py test/test_takeoff_solver.py test/test_touchdown.py test/test_heading.py`.
+`cd ros2_ws/src/hopping_robot && /usr/bin/python3 -B -m pytest -p no:cacheprovider test/test_waypoint_tracker.py test/test_push_controller.py test/test_takeoff_solver.py test/test_touchdown.py test/test_heading.py test/test_operator_gate.py`.
 They cover waypoint decisions, the braking tilt guard, the push cutoff, and the takeoff solve
 (each solved hop lands on its target, also under an independent step integration; the guards; the
 clearance re-check, also on a LiDAR map's composed field and with its edge allowance), and the
-heading helpers (docs/yawfix_report.md), 179 tests in all. The planner has two
+heading helpers (docs/yawfix_report.md), and the robot's operator gate (Start, the latched stop,
+the watchdogs, the firmware parameter lists), 195 tests in all. The planner has two
 offline executables (no ROS graph): `ros2 run ballistic_motion_planner ballistic_parity_test`
 (the reference search against the Python port; its output must stay byte-identical) and
 `ballistic_plan_check` (the momentum-aware search on 15 cases: landing tilts, the expected plans,
@@ -94,8 +108,12 @@ partial LiDAR maps; ~2 min, exits 1 on a failure; `--lidar-maps <dir>` also plan
 `mapper_check --map-out <dir>` writes and checks each landing against the real terrain).
 `ros2 run hopcopter_perception mapper_check` flies a simulated Mid-360 along each world's
 known-map plan and scores the map it builds (~1 min, exits 1 on a failure; it also reports
-phantom cells, and `--shift 0.03` moves the lattice off the worlds' faces). Everything else is verified by running the sim and inspecting the CSVs it
-writes (below).
+phantom cells, and `--shift 0.03` moves the lattice off the worlds' faces).
+`ros2 run hopcopter_perception state_check` checks `hopcopter_state`'s pieces offline (under a
+second, exits 1 on a failure): the LIO + IMU fusion on a simulated hopping flight (with and
+without FAST-LIO's velocity, the IMU unclipped and clipped at 8 g; the velocity at each apex and
+0.15 s after each liftoff) and the Vicon packet parser. Everything else is verified by running
+the sim and inspecting the CSVs it writes (below).
 
 ### Analysis scripts (run from the repo root, not the workspace)
 
@@ -128,7 +146,8 @@ the stance model (stage 4). Both read hopcopter's newest per-tick
 
 **1. `ballistic_planner_node`** (`ballistic_motion_planner/src/ballistic_planner_node.cpp`)
 subscribes to the 2.5D `/elevation_map` (`grid_map_msgs/GridMap`, transient_local), the robot
-pose, and `/goal_pose`. On each goal it runs a hopping-aware **A\*** search over the elevation
+pose (`topics.pose`: `/cf_1/pose`; on the robot `/hopcopter/pose`, `config/planner_hw.yaml`), and
+`/goal_pose`. On each goal it runs a hopping-aware **A\*** search over the elevation
 map (each move a physically feasible parabolic hop) and publishes the path **once** on a
 hand-made map. On a LiDAR map it re-checks the rest of the plan on every map update. When a hop
 fails, it cuts the plan before it and searches on from there in the background while the robot
@@ -205,6 +224,21 @@ Guards on the solved takeoff:
 - `HopModel.limit_tilt` (braking tilt guard) rotates a takeoff that needs more than 20° of landing
   tilt toward continuing the arrival.
 
+**Sim and robot.** hopcopter's inputs and constants are parameters whose defaults are the sim's:
+`topics.odom`/`topics.imu`/`topics.cmd`, `velocity_source` (`diff`: the odometry's pose
+differentiated, the sim; `odom`: the state's twist, the robot), `thrust.idle/push/off` and
+`thrust.apex_reset`, `push.*`, `model.*` (HopModel), `g_fall`, `leg_length`, `mass`, `state.*`
+(JSTO), `energy.motor_model`, `data_dir`, `debug_prints`. `config/hopcopter_hw.yaml` sets the
+robot's. With `start.mode` `button` (the robot), `JumpLib/operator_gate.py` (unit-tested in
+`test/test_operator_gate.py`) sends only `thrust.off` until Start: gamepad button 1 or
+`/hopcopter/start`, refused until the state is fresh, `lio_anchor`'s latched
+`/hopcopter/anchor_ready` has come, and `crazyflie_server` has listened for 1 s. Start sets
+`firmware.on_start` (`sensfusion6.gc=0`) through `crazyflie_server`'s parameters, then idles for
+the drop. Button 0, `/hopcopter/stop`, Ctrl-C or a watchdog (no state for 50 ms, a 0.3 m jump in
+one tick, a 75° tilt, a gamepad silent for 0.5 s) sends `thrust.off` and `firmware.on_stop`, and
+latches until hopcopter restarts. It also sends `/cf_1/ext_pose` at 10 Hz (the base's
+orientation, position 0, as the reference did). In the sim (`auto`) none of it acts.
+
 `LinearJumpingController.jumping_planning` (and its `velocity_gain` 0.85) is no longer used.
 Control runs on a 100 Hz timer (`RPYT_commands`) around `JumpingStateTrackerOnboard`
 (`JumpLib/jumping_tools.py`), whose `jumping_state` is the clock for the whole system:
@@ -271,7 +305,26 @@ CHANGELOG.md the reasons for its parameters):
   yet seen, and cuts the plan when the map invalidates it (or, for a bad next landing, holds and
   replans; `/hopcopter/apex_decision` tells it which hops remain and when the robot hops in place).
 - **Clocks.** The perception nodes run on sim time (`/clock` from the bridge); the planner,
-  hopcopter and `elevation_map_publisher` on wall time, as before.
+  hopcopter and `elevation_map_publisher` on wall time, as before. On the robot everything is on
+  wall time; without PTP the Livox driver stamps each packet with the host's clock.
+- **On the robot** (`hardware.launch.py`, docs/hardware_plan.md):
+  - livox_ros_driver2 (`/livox/lidar` CustomMsg, `/livox/imu` in g, `config/mid360_hw.json`);
+    the mount's static TFs from `config/hardware.yaml` (`hopcopter/base_link` → `livox_frame` →
+    `hopcopter/livox_imu`, FAST-LIO's body); FAST-LIO with `config/fast_lio_hw.yaml` (Livox
+    CustomMsg, so it undistorts each scan; patched by `patches/`); the mapper on
+    `/cloud_registered_body`; `joy_node`.
+  - **`hopcopter_state`** publishes `/hopcopter/odom` (the pose in the world, the twist in
+    base_link axes: `/cf_0/odom`'s conventions), `/hopcopter/pose`, `/hopcopter/imu` (the
+    Livox IMU in m/s² in base_link axes: `/cf_0/imu`'s) and TF `world → hopcopter/base_link`.
+    `mode:=vicon`: Vicon Tracker's UDP object stream (port 51001,
+    `include/hopcopter_perception/vicon_udp.hpp`), the velocity over 20 ms of Vicon frames.
+    `mode:=lio`: FAST-LIO's pose fused with the IMU at 200 Hz
+    (`include/hopcopter_perception/lio_imu_fusion.hpp`, an error-state filter that replays the
+    IMU after each late pose), with the IMU's lever arm; silent once FAST-LIO is for 0.3 s.
+  - **`lio_anchor`** has two more modes: `gravity` (up from the IMU at the hold, z = 0 at a
+    floor plane fitted below the robot or `gravity.base_height` under the base, x along its
+    heading) and `none` (a hand-made map: ready at once). In `lio` mode the truth is Vicon's.
+    Every mode publishes the latched `/hopcopter/anchor_ready` that hopcopter's Start waits for.
 
 **4. `nlp_goal_node`** (`nlp_goal_interface/`) is a terminal REPL that calls the Anthropic
 API with two tools (`extract_coordinates`, `approach_object`) and publishes the result on
@@ -289,11 +342,18 @@ and controller work in the world frame) but is kept for RViz and legacy consumer
   `/cf_0/imu`, `/cf_0/odom`, bridged by `ros_gz_bridge`); `cf_1` is the **crazyswarm2/cflib**
   side (`/cf_1/pose`, `/cf_1/cmd_vel_legacy`, `/cf_1/imu`), named by
   `ros2_ws/src/crazyswarm2/crazyflie/config/crazyflies.yaml`. `hopcopter` subscribes to both
-  and the mismatch is intentional — do not "normalize" it.
-- **Absolute paths are hardcoded** to `/home/zweminhtetaung/hopcopter-bmp/data/...` in the CSV
-  loggers (e.g. `hopcopter.py`, `ballistic_planner_node.cpp`; `lio_anchor` and
-  `lidar_elevation_mapper` take a `data_dir` parameter). CSV logging breaks silently for any
-  other checkout location.
+  and the mismatch is intentional — do not "normalize" it. On the robot `/hopcopter/*` takes
+  `cf_0`'s place, and `cf_1` stays (`crazyflies_hw.yaml` names the real Crazyflie `cf_1`).
+- **Sim defaults, robot YAMLs.** Do not change a code default for the robot: set it in
+  `hopcopter_hw.yaml`, `planner_hw.yaml`, `hardware.yaml` or `fast_lio_hw.yaml`. The sim must
+  keep running from the defaults (docs/hardware_plan.md, D6).
+- **The robot's ESCs are bidirectional:** PWM 32750 is zero thrust and 0 is off. Its idle is
+  33750 and its push 44750 (`hopcopter_hw.yaml`); the sim's 1000 and 30000 would be reverse
+  thrust there. On the robot crazyswarm2 runs with `teleop:=False`: its teleop node reads the
+  same `/joy` and would publish its own `cmd_vel_legacy`.
+- **Run logs go to `$HOPCOPTER_DATA_DIR`**, by default `~/hopcopter-bmp/data` (hopcopter's
+  `data_dir`, the planner's `output.data_dir`, the perception nodes' `data_dir`, and the
+  scripts). They used to be hardcoded to `/home/zweminhtetaung/hopcopter-bmp/data`.
 - **Edit the model template, not the model.** The robot's SDF is generated at launch by
   `jinja_gen.py` from `models/crazyflie/model.sdf.jinja` into `/tmp/crazyflie_0.sdf`. Changes
   to `model.sdf` are discarded. The LiDAR is an upside-down Mid-360 (the 15°-pitched 2048 × 64

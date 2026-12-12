@@ -3,6 +3,70 @@
 ## [Unreleased]
 
 ### Added
+- **The pipeline runs on the real robot** (branch `hardware`, docs/hardware_plan.md; README,
+  "Running on Hardware"). The sim's values stay the code's defaults and the sim runs as before;
+  the robot's are in `hopping_robot/config/hopcopter_hw.yaml`,
+  `ballistic_motion_planner/config/planner_hw.yaml`, `hopcopter_perception/config/` and
+  crazyswarm2's `config/crazyflies_hw.yaml`. Hardware as the reference (rislab-hopcopter,
+  `hardware-local-planning`): Crazyflie over the Crazyradio, Livox Mid-360 (mounted upright for
+  now), Vicon.
+  - **`hopcopter_state`** (new node) stands in for Gazebo's `/cf_0/odom` and `/cf_0/imu`, with
+    their conventions, on `/hopcopter/odom`, `/hopcopter/pose`, `/hopcopter/imu`.
+    - `vicon`: Tracker's UDP object stream on port 51001, parsed and rotated as the reference did.
+      Stamps are the receive time; the velocity is timed by Vicon's frame numbers (the rate is
+      measured over the first 2 s), over 20 ms (`vicon.vel_window`), so a late packet does not
+      read as a speed change.
+    - `lio`: FAST-LIO's 10 Hz pose, ~40 ms late, is too slow for the push cutoff, so it is fused
+      with the IMU at 200 Hz (an error-state filter that keeps 0.5 s of IMU and replays it after
+      each late pose). Its noises (accelerometer 0.5 m/s²/√Hz, gyro 0.02 rad/s/√Hz; pose 1 cm
+      and 0.5°) were set on `state_check`'s simulated hopping flight: velocity RMS 0.04 m/s,
+      0.02 m/s at each apex and 0.04 m/s 0.15 s after liftoff. An IMU that clips at touchdown
+      leaves the stance's velocity wrong until the next pose (RMS 0.4 m/s at 8 g), and the climb's
+      0.23 m/s off. Hence the FAST-LIO patch's velocity (`lio_velocity:=true`: 0.013 m/s) and
+      `imu_clip_g`, which trusts a clipped sample's velocity less (30 m/s²/√Hz).
+    - The IMU is the Mid-360's (D3), ×9.80665 (the driver's is in g), rotated to base axes.
+  - **`lio_anchor`** has a `gravity` mode for runs without mocap: up from 1 s of IMU while held
+    still (mean gyro under 0.05 rad/s, the norm within 15% of g); z = 0 at a floor plane fitted
+    by RANSAC (2 cm, level within 3° of the IMU's gravity, ≥ 200 points of the last 10 scans,
+    0.15 m or more below the base, within 3 m); x along the base's heading. An upright Mid-360
+    first sees the floor 6 m away, so `gravity.floor:=base_height` takes z = 0 `base_height`
+    (0.366) below the base instead: stand the robot on its foot while it anchors. Mode `none`
+    is for a hand-made map on Vicon. Every mode can publish the latched `/hopcopter/anchor_ready`
+    that hopcopter's Start waits for.
+  - **hopcopter**: its inputs and constants are parameters (sim defaults), and `start.mode`
+    `button` adds the operator gate (`JumpLib/operator_gate.py`): thrust.off until Start
+    (Circle or `/hopcopter/start`), a latched stop (Cross, `/hopcopter/stop`, Ctrl-C, or a
+    watchdog), `sensfusion6.gc` 0 at Start and 1 at a stop or exit (the reference's switch), and
+    `/cf_1/ext_pose` at 10 Hz. Ctrl-C now leaves the ROS context up (rclpy's signal handler off)
+    so the motors-off commands still go out. The robot's values, and why:
+    - thrust idle 33750, push 44750, off 0: the reference's, for bidirectional ESCs with their
+      zero at 32750. `thrust.apex_reset` off: the zero-thrust tick (D9) is untested on that
+      firmware.
+    - `push.accel` 7.98 (the sim's 0.81 g) until measured; `g_fall` 9.0, `model.k1` 1.688 and
+      `model.k2` 2.769 are the reference's hardware fit; `state.z_dot_limit` 1.0 is the
+      reference's apex threshold on a real velocity.
+    - `velocity_source: odom`: hopcopter_state's windowed or fused velocity. Differentiating the
+      pose between control ticks, as in the sim, aliases a 100 Hz Vicon stream against the
+      100 Hz timer.
+    - `face_waypoint` false and `yaw_kp` 0: the yaw fix was partly a SITL firmware patch, so the
+      robot holds its heading until a yaw test.
+    - Watchdogs: no state for 50 ms (five ticks), a jump of 0.3 m in one tick (7× the fastest
+      hop's 0.04 m), a 75° tilt, and the gamepad silent for 0.5 s (`joy_node` publishes at
+      20 Hz). `start.server_settle` 1 s: crazyflie_server subscribes just before it registers its
+      parameter callback, and a parameter set in between would be lost.
+    - `debug_prints` false: the per-tick prints, now including the flight PIDs' every-tick
+      warning, flood the robot computer's terminal.
+  - **FAST-LIO on the robot** (`config/fast_lio_hw.yaml`): the Livox CustomMsg handler
+    (`lidar_type` 1), whose per-point times undistort a real 100 ms scan; otherwise the sim's
+    findings (`point_filter_num` 3, `blind` 0.3, filters 0.1 m, `acc_cov` 3.0) and the Mid-360's
+    own extrinsic. `patches/fast_lio_ros2_hopcopter.patch`: the IMU queue 400 deep instead of 10
+    (scans run on the IMU's thread), and the state's velocity in `/Odometry`'s twist.
+  - **crazyswarm2**: `crazyflie_server` takes `<name>/ext_pose` (PoseStamped), so no mocap node
+    is needed; `crazyflies_hw.yaml` sets the reference's firmware parameters at connect and logs
+    only the pose (10 Hz) and the motor PWMs (100 Hz, for the push calibration).
+  - The planner's pose topic (`topics.pose`) and every run-log directory are parameters; the
+    logs go to `$HOPCOPTER_DATA_DIR`, by default `~/hopcopter-bmp/data`. New
+    `elevation_map_publisher` scenario `lab_flat` (10 × 10 m, flat, centred on Vicon's origin).
 - **The planner cuts a plan instead of deleting it** (docs/replan_cut_plan.md; fix A of the
   stairs replan loop, docs/lidar_cell_memory_plan.md). On the stairs every plan was deleted
   0.3–1.7 s after it went out: a cell beside a riser read wrong when planned and was corrected a

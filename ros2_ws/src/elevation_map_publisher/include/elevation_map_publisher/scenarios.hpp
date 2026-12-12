@@ -8,9 +8,11 @@
 // reference file's frame and placed so its START sits at world (0, 0), where
 // the robot spawns: origin = -START. "lilypads" and "slanted_pads" have no
 // reference file and are painted in world coordinates. Each has a Gazebo twin,
-// worlds/crazysim_<scenario>.sdf. stairs and cliff_gap are
-// edited from the reference files so the robot's planner (robot_params()) can
-// plan them; see CHANGELOG.md.
+// worlds/crazysim_<scenario>.sdf, except "lab_flat": the real robot's known
+// map (docs/hardware_plan.md), a flat floor over a 10 x 10 m Vicon volume
+// centred on its origin (map.size_* and map.origin_* fit it to the lab).
+// stairs and cliff_gap are edited from the reference files so the robot's
+// planner (robot_params()) can plan them; see CHANGELOG.md.
 #pragma once
 
 #include <cmath>
@@ -42,6 +44,7 @@ inline const std::map<std::string, Scenario> & scenarios()
     {"maze", {15.0, 5.0, -0.5, -2.5, 14.0, 0.0}},
     {"lilypads", {16.0, 6.0, -2.0, -3.0, 11.75, 0.0}},
     {"slanted_pads", {19.0, 6.0, -2.0, -3.0, 15.85, 0.0}},
+    {"lab_flat", {10.0, 10.0, -5.0, -5.0, 2.0, 0.0}},
   };
   return kScenarios;
 }
@@ -195,7 +198,7 @@ inline double world_z(
   if (it == scenarios().end()) {
     throw std::invalid_argument("unknown scenario '" + scenario + "'");
   }
-  if (scenario == "flat") {
+  if (scenario == "flat" || scenario == "lab_flat") {
     return default_z;
   }
   if (scenario == "low_wall") {

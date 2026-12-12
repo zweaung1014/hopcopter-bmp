@@ -104,7 +104,7 @@ private:
         if (pos.x() >= wall_x_min_ - eps && pos.x() < wall_x_max_ - eps) {
           z = wall_height_;
         }
-      } else if (scenario_ != "flat") {
+      } else if (scenario_ != "flat" && scenario_ != "lab_flat") {
         z = default_z_ + reference_z(scenario_, pos.x() - origin_x_, pos.y() - origin_y_);
       }
       if (z >= obstacle_height_threshold_) {

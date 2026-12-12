@@ -48,14 +48,28 @@ add_executable(gz_truth_tf src/gz_truth_tf.cpp)
 ament_target_dependencies(gz_truth_tf rclcpp nav_msgs geometry_msgs tf2 tf2_ros)
 
 add_executable(lio_anchor src/lio_anchor.cpp)
+target_include_directories(lio_anchor PRIVATE include)
 ament_target_dependencies(lio_anchor
-  rclcpp nav_msgs geometry_msgs std_msgs tf2 tf2_ros tf2_eigen)
+  rclcpp nav_msgs geometry_msgs sensor_msgs std_msgs tf2 tf2_ros tf2_eigen)
+
+# The real robot's state from Vicon, or from FAST-LIO and the IMU (docs/hardware_plan.md).
+add_executable(hopcopter_state src/hopcopter_state.cpp)
+target_include_directories(hopcopter_state PRIVATE include)
+target_link_libraries(hopcopter_state Eigen3::Eigen)
+ament_target_dependencies(hopcopter_state
+  rclcpp nav_msgs geometry_msgs sensor_msgs tf2 tf2_ros tf2_eigen)
+
+# Offline check of its fusion and Vicon parser (no ROS graph).
+add_executable(state_check src/state_check_main.cpp)
+target_include_directories(state_check PRIVATE include)
+target_link_libraries(state_check Eigen3::Eigen)
 
 # Offline check of the mapper on synthetic scans of every scenario (no ROS graph).
 add_executable(mapper_check src/mapper_check_main.cpp)
 target_link_libraries(mapper_check elevation_mapper_core elevation_map_publisher::scenarios)
 
 install(TARGETS lidar_elevation_mapper lidar_sim_adapter gz_truth_tf lio_anchor mapper_check
+  hopcopter_state state_check
   DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/plot_elevation_map.py scripts/lio_report.py scripts/map_report.py
   DESTINATION lib/${PROJECT_NAME})

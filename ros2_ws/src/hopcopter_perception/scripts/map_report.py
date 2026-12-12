@@ -13,7 +13,8 @@ import glob
 import os
 import sys
 
-DATA = '/home/zweminhtetaung/hopcopter-bmp/data/data_elevation_map'
+# HOPCOPTER_DATA_DIR overrides the data root (default ~/hopcopter-bmp/data)
+DATA = os.path.join(os.environ.get('HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')), 'data_elevation_map')
 
 
 def main():

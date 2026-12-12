@@ -24,7 +24,8 @@ if '--show' not in sys.argv:
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.colors import ListedColormap  # noqa: E402
 
-DATA = '/home/zweminhtetaung/hopcopter-bmp/data/data_elevation_map'
+# HOPCOPTER_DATA_DIR overrides the data root (default ~/hopcopter-bmp/data)
+DATA = os.path.join(os.environ.get('HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')), 'data_elevation_map')
 
 
 def grid(snap, key):

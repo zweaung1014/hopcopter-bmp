@@ -1,0 +1,60 @@
+# FAST-LIO (~/fastlio_ws, FAST_LIO_ROS2 at 18418bc, patched with
+# hopcopter_perception/patches/fast_lio_ros2_hopcopter.patch) on the real Mid-360
+# (docs/hardware_plan.md, "Sensors and FAST-LIO"). It keeps what the sim learned
+# (config/fast_lio_sim.yaml) and uses the real sensor's handler.
+/**:
+    ros__parameters:
+        use_sim_time: false
+        feature_extract_enable: false
+        point_filter_num: 3         # every 3rd point: keeps a scan's processing fast (CLAUDE.md)
+        max_iteration: 4
+        # A room, not a street: the sim found 0.1 keeps the height within 1 cm (shipped: 0.5)
+        filter_size_surf: 0.1
+        filter_size_map: 0.1
+        cube_side_length: 100.0
+        runtime_pos_log_enable: false
+        map_file_path: ""
+
+        common:
+            lid_topic: "/livox/lidar"   # livox_ros_driver2, xfer_format 1 (CustomMsg)
+            imu_topic: "/livox/imu"     # the Mid-360's IMU, 200 Hz, in g (FAST-LIO rescales it)
+            time_sync_en: false
+            time_offset_lidar_to_imu: 0.0
+
+        preprocess:
+            # 1: Livox CustomMsg, with each point's time: a real scan spans 100 ms and is
+            # undistorted with the IMU (the sim's scans were instantaneous: type 5)
+            lidar_type: 1
+            scan_line: 4
+            blind: 0.3
+            timestamp_unit: 3
+            scan_rate: 10
+
+        mapping:
+            # Process noise sized for the touchdowns' impacts, as in the sim (shipped: 0.1).
+            # Retune on bags of the robot (H5).
+            acc_cov: 3.0
+            gyr_cov: 0.1
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            fov_degree: 360.0
+            det_range: 40.0
+            extrinsic_est_en: false
+            # The LiDAR in the Mid-360's IMU frame (Livox's): the negative of
+            # config/hardware.yaml's imu_in_lidar
+            extrinsic_T: [-0.011, -0.02329, 0.04412]
+            extrinsic_R: [1., 0., 0.,
+                          0., 1., 0.,
+                          0., 0., 1.]
+
+        publish:
+            path_en: true
+            effect_map_en: false
+            map_en: false
+            scan_publish_en: true
+            dense_publish_en: true      # /cloud_registered with every point (the gravity anchor's floor)
+            scan_bodyframe_pub_en: true # /cloud_registered_body: the mapper's input
+
+        pcd_save:
+            pcd_save_en: false
+            interval: -1

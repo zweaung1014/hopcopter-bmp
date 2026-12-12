@@ -15,7 +15,8 @@ import sys
 
 import numpy as np
 
-DATA = '/home/zweminhtetaung/hopcopter-bmp/data/data_lio'
+# HOPCOPTER_DATA_DIR overrides the data root (default ~/hopcopter-bmp/data)
+DATA = os.path.join(os.environ.get('HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')), 'data_lio')
 
 
 def main():

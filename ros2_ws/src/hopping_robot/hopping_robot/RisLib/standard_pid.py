@@ -2,6 +2,10 @@ import time
 import logging
 from datetime import datetime
 
+# PidControlRaw's warning when a sample comes over 0.2 s after the last (hopcopter turns it off
+# with debug_prints: its flight PIDs are made anew every tick, so it warns every tick)
+VERBOSE = True
+
 
 def saturation_fcn(a, min_value, max_value):
     if a > max_value:
@@ -86,7 +90,8 @@ class PidControlRaw(object):
 
         if dt > 0.2:
             dt = 0
-            print('warning: sample time =', dt, 's > 0.2 s, integrator disable ')
+            if VERBOSE:
+                print('warning: sample time =', dt, 's > 0.2 s, integrator disable ')
 
         error_x = self.desired_x - x
         error_x_dot = self.desired_x_dot - x_dot

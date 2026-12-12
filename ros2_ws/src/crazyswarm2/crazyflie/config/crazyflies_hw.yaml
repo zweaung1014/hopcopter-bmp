@@ -1,0 +1,44 @@
+# The real Hopcopter (hopcopter-bmp, docs/hardware_plan.md): one Crazyflie over the Crazyradio,
+# named cf_1 as in the sim, so hopcopter's /cf_1/* topics stay the same.
+#   ros2 launch crazyflie launch.py backend:=cflib gui:=False teleop:=False mocap:=False \
+#     crazyflies_yaml_file:=$(ros2 pkg prefix crazyflie)/share/crazyflie/config/crazyflies_hw.yaml
+# teleop:=False matters: crazyswarm2's teleop node reads the same /joy as hopcopter and would
+# publish its own cmd_vel_legacy.
+robots:
+  cf_1:
+      enabled: true
+      uri: radio://0/80/2M/E7E7E7E7E7    # set to the robot's channel and address
+      initial_position: [0.0, 0.0, 0.0]
+      type: hopcopter
+
+robot_types:
+  hopcopter:
+    motion_capture:
+      enabled: false                     # hopcopter sends /cf_1/ext_pose itself
+    big_quad: false
+    # The reference's firmware parameters, set when the server connects. hopcopter switches
+    # sensfusion6.gc to 0 at Start and back to 1 at a stop or exit (hopcopter_hw.yaml). Types
+    # matter: an int parameter takes an int, a float one a float.
+    firmware_params:
+      sensfusion6:
+        gc: 1
+      stabilizer:
+        kpxy: 45000.0
+        kpz: 20000.0
+        kdxy: 135.0
+        kdz: 80.0
+        exfreq: 0
+      powerDist:
+        mt: 2950
+    # Light: the radio also carries hopcopter's 100 Hz setpoints and the 10 Hz ext_pose. The
+    # motor PWMs are for calibrate_hops.py (the push cutoff's latency); drop them if the link is
+    # busy.
+    firmware_logging:
+      enabled: true
+      default_topics:
+        pose:
+          frequency: 10
+      custom_topics:
+        motorpower:
+          frequency: 100
+          vars: ["motor.m1", "motor.m2", "motor.m3", "motor.m4"]

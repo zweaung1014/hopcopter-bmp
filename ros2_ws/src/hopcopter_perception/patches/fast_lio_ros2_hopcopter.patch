@@ -1,0 +1,38 @@
+FAST_LIO_ROS2 (18418bc) for the real Hopcopter (docs/hardware_plan.md, D5):
+- the IMU subscription 400 deep instead of 10, so a slow scan (they run on the IMU's thread)
+  cannot drop a touchdown's IMU samples;
+- /Odometry's twist carries the state's velocity (body axes), for hopcopter_state's
+  lio.use_velocity (hardware.launch.py lio_velocity:=true).
+Apply and rebuild:
+  cd ~/fastlio_ws/src/FAST_LIO_ROS2
+  git apply ~/hopcopter-bmp/ros2_ws/src/hopcopter_perception/patches/fast_lio_ros2_hopcopter.patch
+  cd ~/fastlio_ws && colcon build --packages-select fast_lio
+Undo: git apply -R <the same file>.
+
+--- a/src/laserMapping.cpp
++++ b/src/laserMapping.cpp
+@@ -631,6 +631,13 @@
+     odomAftMapped.child_frame_id = "body";
+     odomAftMapped.header.stamp = get_ros_time(lidar_end_time);
+     set_posestamp(odomAftMapped.pose);
++    // hopcopter-bmp: the state's velocity, in body (child frame) axes as Odometry's twist is
++    {
++        const V3D vel_body = state_point.rot.conjugate() * state_point.vel;
++        odomAftMapped.twist.twist.linear.x = vel_body(0);
++        odomAftMapped.twist.twist.linear.y = vel_body(1);
++        odomAftMapped.twist.twist.linear.z = vel_body(2);
++    }
+     pubOdomAftMapped->publish(odomAftMapped);
+     auto P = kf.get_P();
+     for (int i = 0; i < 6; i ++)
+@@ -926,7 +933,9 @@
+         {
+             sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
+         }
+-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
++        // hopcopter-bmp: 400 deep (2 s at 200 Hz), so a slow scan on this thread cannot drop a
++        // touchdown's IMU samples (the shipped 10 is 50 ms)
++        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 400, imu_cbk);
+         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
+         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
+         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);

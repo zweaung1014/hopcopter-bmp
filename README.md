@@ -420,3 +420,80 @@ plan. About two minutes; exits 1 on a failure:
 ```bash
 ros2 run ballistic_motion_planner ballistic_plan_check
 ```
+
+## Running on Hardware
+
+The same planner and controller on the real Hopcopter (docs/hardware_plan.md): a Crazyflie over
+the Crazyradio, a Livox Mid-360 with its IMU, Vicon, and a gamepad. The sim keeps its defaults;
+the hardware's values live in YAML files that the commands below load.
+
+**The robot's state** comes from `hopcopter_state`, which publishes `/hopcopter/odom`,
+`/hopcopter/pose` and `/hopcopter/imu` in place of Gazebo's `/cf_0/odom` and `/cf_0/imu`. One
+launch argument picks its source:
+
+| `state:=` | `map:=` | What runs | Anchor (`world → camera_init`) |
+|---|---|---|---|
+| `vicon` | `known` | Vicon, a hand-made map (`scenario:=lab_flat`) | none needed (ready at once) |
+| `vicon` | `lidar` | Vicon, FAST-LIO and the LiDAR map | on the Vicon pose at the hold |
+| `lio` | `lidar` | FAST-LIO fused with the IMU, and the LiDAR map | gravity and the floor at the hold |
+
+**Once:**
+1. Measure the mount (base_link → Mid-360) and the Vicon rigid body's origin, and enter them in
+   `ros2_ws/src/hopcopter_perception/config/hardware.yaml`. Set `measured: true`: the launch
+   refuses FAST-LIO (`map:=lidar` or `state:=lio`) until then.
+2. Set the robot's radio URI in `ros2_ws/src/crazyswarm2/crazyflie/config/crazyflies_hw.yaml`,
+   and the host and LiDAR IPs in `hopcopter_perception/config/mid360_hw.json` if they differ
+   from 192.168.1.5 and 192.168.1.175.
+3. Patch FAST-LIO (a deeper IMU queue, and its velocity in `/Odometry`):
+   `cd ~/fastlio_ws/src/FAST_LIO_ROS2 && git apply ~/hopcopter-bmp/ros2_ws/src/hopcopter_perception/patches/fast_lio_ros2_hopcopter.patch`,
+   then rebuild `~/fastlio_ws`.
+4. `sudo apt install ros-humble-joy`, then build and source as in the LiDAR section.
+
+**Four terminals** (each sourced `/opt/ros/humble` → `~/ws_livox/install` →
+`~/fastlio_ws/install` → `ros2_ws/install`):
+
+```bash
+# 1. crazyflie_server on the radio. teleop:=False: its teleop would read the same /joy
+ros2 launch crazyflie launch.py backend:=cflib gui:=False teleop:=False mocap:=False \
+  crazyflies_yaml_file:=$(ros2 pkg prefix crazyflie)/share/crazyflie/config/crazyflies_hw.yaml
+
+# 2. Sensors, state, anchor, map, gamepad
+ros2 launch hopcopter_perception hardware.launch.py state:=vicon map:=known
+
+# 3. Planner
+ros2 run ballistic_motion_planner ballistic_planner_node --ros-args --params-file \
+  $(ros2 pkg prefix ballistic_motion_planner)/share/ballistic_motion_planner/config/planner_hw.yaml
+
+# 4. hopcopter
+ros2 run hopping_robot hopcopter --ros-args --params-file \
+  $(ros2 pkg prefix hopping_robot)/share/hopping_robot/config/hopcopter_hw.yaml
+```
+
+Then:
+1. Hold the robot still and level. With `state:=lio`, face it along the world's +x and hold it
+   over open floor, or stand it on its foot with `gravity_floor:=base_height` (an upright
+   Mid-360 cannot see the floor near it).
+2. Wait for hopcopter's `READY` line. Until then it logs what is missing: the state, the
+   anchor, or `crazyflie_server`.
+3. Press **Circle** (or `ros2 service call /hopcopter/start std_srvs/srv/Trigger`). hopcopter
+   sets `sensfusion6.gc` 0 and the motors idle. Let go.
+4. After the warm-up hops, send a goal in the world frame (Vicon's with `state:=vicon`), as in
+   the sim.
+
+**Stopping.** **Cross**, `ros2 service call /hopcopter/stop std_srvs/srv/Trigger`, Ctrl-C, or a
+watchdog cuts the motors (`thrust.off`) and sets gc back to 1. The watchdogs are: no state for
+50 ms, a jump of over 0.3 m in one tick, a tilt above 75°, and the gamepad silent for 0.5 s.
+A stop is latched: restart hopcopter to fly again.
+
+Launch arguments of `hardware.launch.py`: `scenario:=lab_flat` (`map:=known`),
+`known_scenario:=` (a measured course to score the LiDAR map against), `map_size_x/y` and
+`map_origin_x/y` (the LiDAR map's extent; default 12 × 8 m from (−2, −4)), `gravity_floor:=fit`
+or `base_height`, `lio_velocity:=true` (fuse FAST-LIO's velocity; needs the patch),
+`driver:=false` and `joy:=false`.
+
+The hardware values marked "measure" in `hopcopter_hw.yaml` (push acceleration, leg length,
+mass, fall g, stance model) are first guesses. docs/hardware_plan.md has the stages that measure
+them. Run logs go to `$HOPCOPTER_DATA_DIR`, by default `~/hopcopter-bmp/data`.
+
+`ros2 run hopcopter_perception state_check` (offline, under a second) checks the LIO + IMU fusion
+on a simulated hopping flight, and the Vicon packet parser.

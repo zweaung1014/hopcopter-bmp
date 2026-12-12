@@ -1,0 +1,20 @@
+# ballistic_planner_node on the real Hopcopter (docs/hardware_plan.md):
+#   ros2 run ballistic_motion_planner ballistic_planner_node --ros-args \
+#     --params-file $(ros2 pkg prefix ballistic_motion_planner)/share/ballistic_motion_planner/config/planner_hw.yaml
+# Everything not set here keeps the node's defaults (robot_params(), measured in the sim).
+/ballistic_planner:
+  ros__parameters:
+    # The plan starts where hopcopter_state (Vicon or FAST-LIO) puts the robot; the firmware's own
+    # /cf_1/pose is meaningless on the robot (it gets only an orientation).
+    topics.pose: /hopcopter/pose
+
+    # The robot's constants, measured in the sim (stages 0-4). Re-measure them on the robot
+    # (stages H3-H4: calibrate_hops.py on its CSVs) and set them here, next to the same values in
+    # hopping_robot/config/hopcopter_hw.yaml (CLAUDE.md: the two must agree).
+    # physics.mass: 0.3609        # hopcopter's mass [kg]
+    # physics.eta: 0.77           # stance energy ratio in place
+    # stance.k2: 2.469            # stance model (hopcopter: model.k2)
+    # push.accel: 7.55            # effective push [m/s^2] (hopcopter: model.push_accel)
+    # push.g_coast: 9.55          # g' of the idle coast [m/s^2] (hopcopter: g_fall)
+    # push.time_offset: -0.001    # spin-up and spin-down, added to the push time [s]
+    # robot.radius: 0.15          # the body to the propeller tips (hopcopter: robot_radius)

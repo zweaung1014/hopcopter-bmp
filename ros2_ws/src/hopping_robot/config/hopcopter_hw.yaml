@@ -1,0 +1,68 @@
+# hopcopter on the real robot (docs/hardware_plan.md, "hopcopter on hardware"):
+#   ros2 run hopping_robot hopcopter --ros-args --params-file \
+#     $(ros2 pkg prefix hopping_robot)/share/hopping_robot/config/hopcopter_hw.yaml
+# Anything not set here keeps the sim's default (hopcopter.py). "measure": a first guess until the
+# stage that measures it (H2-H4; calibrate_hops.py reads the run's CSVs).
+/hopcopter:
+  ros__parameters:
+    debug_prints: false
+
+    # hopcopter_state's state and IMU (hopcopter_perception hardware.launch.py)
+    topics.odom: /hopcopter/odom
+    topics.imu: /hopcopter/imu
+    topics.cmd: /cf_1/cmd_vel_legacy
+    wait_for_cf_pose: false        # the firmware's pose is not logged over the radio
+    velocity_source: odom          # hopcopter_state's velocity, not the pose differentiated here
+
+    # The reference's thrusts: bidirectional ESCs, zero at 32750
+    thrust.idle: 33750
+    thrust.push: 44750
+    thrust.off: 0
+    thrust.apex_reset: false       # D9: the zero-thrust tick at each apex, untested on this firmware
+
+    # The push's specific thrust at thrust.push [m/s^2] (measure, H2: the climb's acceleration
+    # in calibrate_hops.py); a real stance on the Mid-360's 200 Hz IMU
+    push.accel: 7.98               # measure; the sim's push, 0.81 g
+    push.stance_accel: 49.03       # 5 g
+    push.stance_time: 0.01         # 3 samples at 200 Hz
+
+    # The robot (measure)
+    leg_length: 0.366
+    mass: 0.3609
+    g_fall: 9.0                    # the reference's fall g
+
+    # The stance model, from the reference's hardware fit (measure again, H4)
+    model.k1: 1.688
+    model.k2: 2.769
+
+    # Jumping state: the reference's apex threshold on the real velocity
+    state.z_dot_limit: 1.0
+
+    # Heading: hold whatever heading the robot has (no yaw rate) until a hop-in-place yaw test
+    # shows the firmware turns as the sim's does (docs/yawfix_report.md)
+    face_waypoint: false
+    yaw_kp: 0.0
+
+    # No Gazebo motor model for the propeller work in the hop-tracking CSV
+    energy.motor_model: none
+
+    # The operator: motors off until Start; Cross (or /hopcopter/stop, or a watchdog) stops and
+    # latches. Buttons are SDL joy indices (PS4/PS5: 0 Cross, 1 Circle).
+    start.mode: button
+    start.require_anchor: true     # lio_anchor's /hopcopter/anchor_ready
+    joy.topic: /joy
+    joy.start_button: 1
+    joy.stop_button: 0
+    joy.timeout: 0.5               # joy_node publishes at 20 Hz while the gamepad is connected
+    watchdog.state_timeout: 0.05
+    watchdog.max_jump: 0.3
+    watchdog.max_tilt_deg: 75.0
+
+    # The reference's firmware switch: sensfusion6.gc 0 from the drop, 1 again at a stop or exit
+    # (the other firmware parameters are set at connect: crazyswarm2 config/crazyflies_hw.yaml)
+    firmware.robot: cf_1
+    firmware.on_start: "sensfusion6.gc=0"
+    firmware.on_stop: "sensfusion6.gc=1"
+
+    # The orientation sent to the firmware at 10 Hz (crazyflie_server's ext_pose), as the reference
+    ext_pose.topic: /cf_1/ext_pose

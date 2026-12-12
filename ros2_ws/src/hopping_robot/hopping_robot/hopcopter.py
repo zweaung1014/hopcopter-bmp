@@ -14,11 +14,19 @@ from crazyflie_interfaces.msg import LogDataGeneric, FullState
 from nav_msgs.msg import Odometry
 import sys
 from scipy.spatial.transform import Rotation
+from hopping_robot.RisLib import standard_pid
 from hopping_robot.RisLib.standard_pid import PidControlRaw
 from hopping_robot.RisLib import IIR2Filter
 from hopping_robot.RisLib.cflog import LoggingCore
 from functools import partial
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, Joy
+from std_msgs.msg import Bool
+from std_srvs.srv import Trigger
+from rcl_interfaces.srv import SetParameters
+from rcl_interfaces.msg import Parameter as ParameterMsg, ParameterType, ParameterValue
+from rclpy.signals import SignalHandlerOptions
+import signal
+import inspect
 from visualization_msgs.msg import Marker
 from grid_map_msgs.msg import GridMap
 from hopcopter_msgs.msg import HopPlan, ApexDecision
@@ -47,6 +55,7 @@ from hopping_robot.JumpLib.takeoff_solver import (HopModel, clearance_apex, comp
                                                   tilt_of, unit)
 from hopping_robot.JumpLib.touchdown import march_touchdown
 from hopping_robot.JumpLib.heading import face_heading, heading_of, tilt_rp, wrap_pi, yaw_rate_cmd
+from hopping_robot.JumpLib.operator_gate import OperatorGate, parse_firmware_params
 
 uri = uri_helper.uri_from_env(default='udp://0.0.0.0:19850') # radio://0/80/2M/E7E7E7E7E7
 
@@ -109,6 +118,17 @@ class hopcopter(Node):
 
         print('Connecting to %s' % link_uri)
 
+        # The robot it runs on (docs/hardware_plan.md, "hopcopter on hardware"). The defaults are
+        # the sim's; config/hopcopter_hw.yaml holds the real robot's
+        # (ros2 run hopping_robot hopcopter --ros-args --params-file <it>).
+        param = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
+        # A line printed every tick (the sim's debugging); off on the robot
+        self.debug_prints = param('debug_prints', True)
+        standard_pid.VERBOSE = self.debug_prints
+        # Run logs go under data_dir: $HOPCOPTER_DATA_DIR, else ~/hopcopter-bmp/data
+        self.data_dir = param('data_dir', os.environ.get(
+            'HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')))
+
         # Define important variables
         self.first_loop = True
         self.flight_enable = False
@@ -116,21 +136,32 @@ class hopcopter(Node):
         self.G = 9.6
         # Effective gravity in an unpowered fall at idle thrust (stage 0 measured 9.55 level,
         # 9.0-9.3 steered); predicts the fall time and the landing speed at each apex
-        self.G_flight_time_mocap = 9.55
+        self.G_flight_time_mocap = param('g_fall', 9.55)
         # CoM height at touchdown with the leg fully extended (stage 0 measured 0.367). It used
         # to be the filtered z at the first touchdown, 0.420, which made LSE predict landings short
-        self.leg_length = 0.366
+        self.leg_length = param('leg_length', 0.366)
         self.jumping_counter = 0
         self.jumping_height_record = 0.5  # CoM vertical movement distance
         # PWM of the powered climb (D1): 0.81 g, below hover (34265), so a push ends by the apex on
         # its own. It was 21000 (0.48 g), too weak to reach the planned apexes.
-        self.powered_climbing_thrust = 30000
+        self.powered_climbing_thrust = int(param('thrust.push', 30000))
+        # The thrust of the unpowered phases (the fall, the stance, the coast after the push) and
+        # motors off. The real robot's bidirectional ESCs have their zero at 32750: the reference
+        # flew idle 33750, push 44750, off 0.
+        self.thrust_idle = int(param('thrust.idle', 1000))
+        self.thrust_off = int(param('thrust.off', 0))
+        # The zero-thrust tick at each apex that resets the firmware's attitude PIDs (below); off
+        # on the robot until a hop shows what it does there (docs/hardware_plan.md, D9)
+        self.apex_reset = param('thrust.apex_reset', True)
         self.ready_to_drop = True
 
         # Per-hop energy tracking (configurable)
         self.apex_deduction = 0.34128  # subtracted from raw apex z to get hop height
-        self.hop_mass = 0.3609         # kg, for PE/KE bookkeeping
+        self.hop_mass = param('mass', 0.3609)  # kg: the push's thrust, and PE/KE bookkeeping
         self.hop_g = 9.8               # m/s^2, for PE/KE bookkeeping
+        # Each climb's propeller work comes from the motor PWMs through Gazebo's motor model
+        # ('gazebo'); the real motors have no model here ('none': logged as nan)
+        self.motor_model = param('energy.motor_model', 'gazebo')
         self.hop_number = 0
         self._arc_max_z = None            # running max base z since last touchdown (apex it fell from)
         self._prev_speed = 0.0            # 3D speed one tick ago (pre-impact landing speed)
@@ -146,8 +177,24 @@ class hopcopter(Node):
         self.warmup_touchdowns = 2
         self.steering_enabled = False
 
+        # Topics. The sim: Gazebo's odometry and IMU (cf_0), the commands to crazyflie_server
+        # (cf_1). The robot: hopcopter_state's /hopcopter/odom and /hopcopter/imu, with the same
+        # conventions (the pose in the world; the twist, and the IMU in m/s^2, in base_link axes).
+        self.cmd_topic = param('topics.cmd', '/cf_1/cmd_vel_legacy')
+        odom_topic = param('topics.odom', '/cf_0/odom')
+        imu_topic = param('topics.imu', '/cf_0/imu')
+        # The control loop waits for the firmware's /cf_1/pose (the sim). Off on the robot, which
+        # does not log it over the radio: the CSV's cf_* columns stay empty.
+        self.wait_for_cf_pose = param('wait_for_cf_pose', True)
+        # The velocity the push cutoff and the jumping state run on: 'diff' differentiates the
+        # odometry's pose on its stamps (the sim: Gazebo's pose is exact); 'odom' is the
+        # odometry's twist (the robot: hopcopter_state's windowed or fused velocity)
+        self.velocity_source = param('velocity_source', 'diff')
+        if self.velocity_source not in ('diff', 'odom'):
+            raise ValueError("velocity_source must be 'diff' or 'odom'")
+
         # Initiate ROS2 publisher
-        self.rpyt = self.create_publisher(Twist, '/cf_1/cmd_vel_legacy', 50)
+        self.rpyt = self.create_publisher(Twist, self.cmd_topic, 50)
 
         # Initiate ROS2 subscribers
         ## This is used to obtain pose from the firmware. Calculated by integrating acceleration twice.
@@ -163,14 +210,15 @@ class hopcopter(Node):
         ## Motor PWM feedback (motor.m1..m4), logged by crazyswarm2 as 'motorpower'.
         self.motorpower = self.create_subscription(LogDataGeneric, '/cf_1/motorpower', self.motorPower, 50)
 
-        # This is used to obtain acceleration from Gazebo ground truth
-        self.gz_imu = self.create_subscription(Imu, '/cf_0/imu', self.gz_imu_acceleration, 50)
+        # This is used to obtain acceleration from Gazebo ground truth (the robot: the Mid-360's IMU)
+        self.gz_imu = self.create_subscription(Imu, imu_topic, self.gz_imu_acceleration, 50)
         self.ax = self.ay = self.az = 0.0
         self.imu_az = 0.0      # raw z specific force [m/s^2] (self.az is the same divided by G)
         self.imu_stamp = 0.0   # sim time [s]
 
-        # This is used to obtain velocity and position/orientation from Gazebo ground truth
-        self.gz_odom = self.create_subscription(Odometry, '/cf_0/odom', self.gz_odom_velocity, 50)
+        # This is used to obtain velocity and position/orientation from Gazebo ground truth (the
+        # robot: hopcopter_state)
+        self.gz_odom = self.create_subscription(Odometry, odom_topic, self.gz_odom_velocity, 50)
         self.vel_x, self.vel_y, self.vel_z = 0.0, 0.0, 0.0
         self.pos_x, self.pos_y, self.pos_z = 0.0, 0.0, 0.0
         self.ori_x, self.ori_y, self.ori_z, self.ori_w = 0.0, 0.0, 0.0, 0.0
@@ -197,8 +245,13 @@ class hopcopter(Node):
         # and arrival (stage 4). The model's constants are the ones stages 0-4 measured; see
         # JumpLib/takeoff_solver.py. HopPlan, the planner's own takeoff and landing for each hop, is
         # what the commanded ones are logged against.
+        # On the robot they are parameters (model.*), measured again in stages H3-H4.
+        model_defaults = inspect.signature(HopModel).parameters
         self.hop_model = HopModel(leg=self.leg_length, g_up=self.G_flight_time_mocap,
-                                  g_down=self.G_flight_time_mocap)
+                                  g_down=self.G_flight_time_mocap,
+                                  **{k: param('model.' + k, model_defaults[k].default)
+                                     for k in ('eta', 'eta_turn', 'k1', 'k2', 'k2_vertical',
+                                               'g_down_tilt', 'push_accel', 'kick_accel')})
         # Zero thrust for one tick at each apex: the firmware resets its attitude PIDs at zero
         # thrust, and the integrators wind up while the idle motors cannot level the body after a
         # short push. Wound up, they overshot the landing attitude by ~1-1.5 deg on continuing hops.
@@ -364,14 +417,23 @@ class hopcopter(Node):
 
         # Initialize the important objects for hopping
         # JSTO's push timer is unused (self.push times the push); 0 so it can never add one
-        self.JSTO = JumpingStateTrackerOnboard(acc_z_up_limit=2.0, z_dot_limit=0.2 ,controller_engage_time_auto=True,
+        self.JSTO = JumpingStateTrackerOnboard(acc_z_up_limit=param('state.acc_z_up_limit', 2.0),
+                            z_dot_limit=param('state.z_dot_limit', 0.2), controller_engage_time_auto=True,
                             controller_engage_time=0.16, powered_climbing_end_timer=0.0, powered_failing_begin_timer=0.15) # was powered_climbing_end_timer=0.12
         self.LSE = LandingStateEstimator()
         # Powered climb: one push per real stance, cut off as soon as the coast will reach the target
         # apex (stage 2). Apex heights are above the liftoff CoM height, leg_length over flat ground.
         # t_lead: thrust still arriving after the cut (21 ms measured), plus half a tick; t_max caps one push.
-        self.push = PushController(push_accel(self.powered_climbing_thrust, self.hop_mass), z_lo=self.leg_length,
-                                   g_coast=self.G_flight_time_mocap, t_lead=0.026, t_max=0.4, v_min=1.0)
+        # push.accel: the push's specific thrust [m/s^2], measured on the robot; 0 takes it from
+        # Gazebo's motor model at thrust.push (the sim). push.stance_*: what the IMU reads through
+        # a real stance, which arms the push.
+        accel = param('push.accel', 0.0)
+        self.push = PushController(accel if accel > 0.0 else push_accel(self.powered_climbing_thrust, self.hop_mass),
+                                   z_lo=self.leg_length, g_coast=self.G_flight_time_mocap,
+                                   t_lead=param('push.t_lead', 0.026), t_max=param('push.t_max', 0.4),
+                                   v_min=param('push.v_min', 1.0),
+                                   stance_accel=param('push.stance_accel', 5 * 9.80665),
+                                   stance_time=param('push.stance_time', 0.01))
         self._push_on = False
         self.IPJM = InPlaneJumpingModel(self.hop_model.k1, self.hop_model.k2)
         self.LJC = LinearJumpingController(high_ballistic_enable = True, model=self.IPJM, g = self.G, normal_gain=1)
@@ -380,14 +442,7 @@ class hopcopter(Node):
         self.t0 = self.get_clock().now()
 
         # === Landing-point CSV logger ===
-        csv_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),  # package dir
-            '..', '..', '..', '..', '..', 'data', 'data_hopcopter'
-        )
-        csv_dir = os.path.normpath(csv_dir)
-        # Fallback to a known absolute path if relative resolution fails
-        if not os.path.isdir(csv_dir):
-            csv_dir = '/home/zweminhtetaung/hopcopter-bmp/data/data_hopcopter'
+        csv_dir = os.path.join(self.data_dir, 'data_hopcopter')
         os.makedirs(csv_dir, exist_ok=True)
         csv_filename = os.path.join(
             csv_dir,
@@ -405,7 +460,7 @@ class hopcopter(Node):
         self.get_logger().info(f'Landing-point CSV: {csv_filename}')
 
         # === Per-hop energy-tracking CSV logger ===
-        hop_dir = '/home/zweminhtetaung/hopcopter-bmp/data/data_ballistic_planner/hop_tracking'
+        hop_dir = os.path.join(self.data_dir, 'data_ballistic_planner', 'hop_tracking')
         os.makedirs(hop_dir, exist_ok=True)
         hop_csv_filename = os.path.join(
             hop_dir,
@@ -425,7 +480,7 @@ class hopcopter(Node):
         self.get_logger().info(f'Hop-tracking CSV: {hop_csv_filename}')
 
         # === Per-tick commanded-vs-actual attitude CSV logger ===
-        att_dir = '/home/zweminhtetaung/hopcopter-bmp/data/data_ballistic_planner/position_attitude_tracking'
+        att_dir = os.path.join(self.data_dir, 'data_ballistic_planner', 'position_attitude_tracking')
         os.makedirs(att_dir, exist_ok=True)
         att_csv_filename = os.path.join(
             att_dir,
@@ -505,6 +560,224 @@ class hopcopter(Node):
         ])
         self.get_logger().info(f'Apex-decision CSV: {dec_csv_filename}')
 
+        self._init_operator(param)
+
+    # ------------------------------------------------------------------
+    #  The real robot's operator interface (start.mode 'button')
+    # ------------------------------------------------------------------
+    def _init_operator(self, param):
+        """Start and the emergency stop from the gamepad and two services, the watchdogs, the
+        firmware parameters set at Start and at a stop, and the attitude correction sent to the
+        firmware (JumpLib/operator_gate.py). The sim's start.mode 'auto' leaves all of it off."""
+        self.gate = OperatorGate(
+            mode=param('start.mode', 'auto'),
+            start_button=param('joy.start_button', 1), stop_button=param('joy.stop_button', 0),
+            state_timeout=param('watchdog.state_timeout', 0.05),
+            max_jump=param('watchdog.max_jump', 0.3),
+            max_tilt=math.radians(param('watchdog.max_tilt_deg', 0.0)),
+            joy_timeout=param('joy.timeout', 0.0),
+            require_anchor=param('start.require_anchor', True))
+        # Start waits until crazyflie_server has listened this long [s]: it takes firmware
+        # parameters only once it has connected to the robot, just after it subscribes
+        self.server_settle = param('start.server_settle', 1.0)
+        # Firmware parameters 'group.name=value, ...', set through crazyflie_server's ROS parameters
+        # (<firmware.robot>.params.group.name) at Start and at a stop or exit
+        self.fw_robot = param('firmware.robot', 'cf_1')
+        self.fw_on_start = parse_firmware_params(param('firmware.on_start', ''))
+        self.fw_on_stop = parse_firmware_params(param('firmware.on_stop', ''))
+        fw_server = param('firmware.server', '/crazyflie_server')
+        # The orientation sent to the firmware at 10 Hz, as the reference did ('': none)
+        ext_pose_topic = param('ext_pose.topic', '')
+        anchor_topic = param('start.anchor_topic', '/hopcopter/anchor_ready')
+        joy_topic = param('joy.topic', '/joy')
+        self._server_since = None   # when crazyflie_server began listening (monotonic)
+        self._starting = False      # firmware.on_start is being set
+        self._not_ready = None      # why Start would be refused, as last logged
+        self.ext_pose_pub = None
+        if self.gate.mode == 'auto':
+            return
+        self._param_client = self.create_client(SetParameters, fw_server + '/set_parameters')
+        self.create_subscription(Joy, joy_topic, self.joy_callback, 10)
+        latched = QoSProfile(depth=1, history=QoSHistoryPolicy.KEEP_LAST,
+                             reliability=QoSReliabilityPolicy.RELIABLE,
+                             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(Bool, anchor_topic, self.anchor_callback, latched)
+        self.create_service(Trigger, '/hopcopter/start', self.start_service)
+        self.create_service(Trigger, '/hopcopter/stop', self.stop_service)
+        if ext_pose_topic:
+            self.ext_pose_pub = self.create_publisher(PoseStamped, ext_pose_topic, 10)
+        self.create_timer(0.1, self.operator_tick)
+        self.get_logger().info(
+            f"On the robot: motors off until Start (button {self.gate.start_button} on {joy_topic}, "
+            f"or /hopcopter/start); button {self.gate.stop_button}, /hopcopter/stop or a watchdog "
+            "cuts them and latches")
+
+    def operator_tick(self):
+        """10 Hz on the robot: whether crazyflie_server listens, the firmware's attitude correction,
+        and why Start would be refused (logged when it changes)."""
+        now = time.monotonic()
+        if self.rpyt.get_subscription_count() > 0:
+            if self._server_since is None:
+                self._server_since = now
+                self.get_logger().info(f'crazyflie_server is listening on {self.cmd_topic}')
+        elif self._server_since is not None:
+            self._server_since = None
+            self.get_logger().warn(f'crazyflie_server stopped listening on {self.cmd_topic}')
+        if self.ext_pose_pub is not None and self.gate.state_fresh(now):
+            # As the reference sent it: no position, the base's orientation in the world
+            msg = PoseStamped()
+            msg.header.stamp = self._state_stamp()
+            msg.header.frame_id = 'world'
+            o = msg.pose.orientation
+            o.x, o.y, o.z, o.w = float(self.ori_x), float(self.ori_y), float(self.ori_z), float(self.ori_w)
+            self.ext_pose_pub.publish(msg)
+        if not self.gate.running and not self.gate.latched and not self._starting:
+            why = self._start_blocker(now) or ''
+            if why != self._not_ready:
+                self._not_ready = why
+                if why:
+                    self.get_logger().info(f'Not ready to start: {why}')
+                else:
+                    self.get_logger().info('READY: hold the robot level, press Start, and let go '
+                                           'once the motors idle')
+
+    def _start_blocker(self, now):
+        """Why Start would be refused now, or None: the gate's checks, then crazyflie_server's."""
+        why = self.gate.start_blocker(now)
+        if why is not None:
+            return why
+        if self._server_since is None:
+            return f'crazyflie_server is not listening on {self.cmd_topic} (not connected to the robot?)'
+        if now - self._server_since < self.server_settle:
+            return 'crazyflie_server has just connected'
+        if (self.fw_on_start or self.fw_on_stop) and not self._param_client.service_is_ready():
+            return 'crazyflie_server has no set_parameters service'
+        return None
+
+    def request_start(self, source):
+        """Start (the start button or /hopcopter/start): the checks, then firmware.on_start, then
+        idle thrust for the drop. Returns (accepted, message)."""
+        if self.gate.running:
+            return False, 'already running'
+        if self._starting:
+            return False, 'already starting'
+        why = self._start_blocker(time.monotonic())
+        if why is not None:
+            self.get_logger().warn(f'Start ({source}) refused: {why}')
+            return False, why
+        if not self.fw_on_start:
+            return self._finish_start(source)
+        self._starting = True
+
+        def done(ok, why):
+            self._starting = False
+            if ok:
+                self._finish_start(source)
+            else:
+                self.get_logger().error(f'Start ({source}) refused: firmware.on_start failed ({why})')
+
+        self._set_firmware(self.fw_on_start, 'firmware.on_start', done)
+        return True, 'setting firmware.on_start, then starting'
+
+    def _finish_start(self, source):
+        ev = self.gate.request_start(time.monotonic())
+        if ev is None or ev[0] != 'start':
+            why = 'already running' if ev is None else ev[1]
+            self.get_logger().warn(f'Start ({source}) refused: {why}')
+            return False, why
+        self.get_logger().info(f'STARTED ({source}): idle thrust; let go of the robot')
+        return True, 'started'
+
+    def _on_stopped(self, why):
+        """The gate has stopped and latched: motors off now (and every tick), firmware.on_stop."""
+        self._publish_off()
+        self.get_logger().error(f'STOP: {why}. Motors off; restart hopcopter to fly again.')
+        if self.fw_on_stop:
+            self._set_firmware(self.fw_on_stop, 'firmware.on_stop')
+
+    def joy_callback(self, msg):
+        ev = self.gate.joy(msg.buttons, time.monotonic())
+        if ev is None:
+            return
+        if ev[0] == 'stop':
+            self._on_stopped(ev[1])
+        else:
+            self.request_start(ev[1])
+
+    def anchor_callback(self, msg):
+        if msg.data and not self.gate.anchor_ready:
+            self.gate.anchor_ready = True
+            self.get_logger().info('lio_anchor is ready: the world frame is defined')
+
+    def start_service(self, request, response):
+        response.success, response.message = self.request_start('/hopcopter/start')
+        return response
+
+    def stop_service(self, request, response):
+        ev = self.gate.stop('/hopcopter/stop')
+        if ev is not None:
+            self._on_stopped(ev[1])
+        response.success, response.message = True, f'stopped ({self.gate.why})'
+        return response
+
+    def _publish_off(self):
+        """Motors off: level, no yaw rate, thrust.off."""
+        msg = Twist()
+        msg.linear.z = float(self.thrust_off)
+        self.rpyt.publish(msg)
+
+    def _set_firmware(self, entries, what, done=None):
+        """Set firmware parameters [(group.name, value)] through crazyflie_server. Calls
+        done(ok, why) with its answer, and returns the service's future (None if it is down)."""
+        def finish(ok, why):
+            (self.get_logger().info if ok else self.get_logger().error)(f'{what}: {why}')
+            if done is not None:
+                done(ok, why)
+
+        if not self._param_client.service_is_ready():
+            finish(False, 'crazyflie_server has no set_parameters service')
+            return None
+        req = SetParameters.Request()
+        for name, value in entries:
+            v = (ParameterValue(type=ParameterType.PARAMETER_INTEGER, integer_value=value)
+                 if isinstance(value, int) else
+                 ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value))
+            req.parameters.append(ParameterMsg(name=f'{self.fw_robot}.params.{name}', value=v))
+        future = self._param_client.call_async(req)
+
+        def answered(f):
+            try:
+                results = f.result().results
+            except Exception as e:  # noqa: BLE001
+                finish(False, f'no answer ({e})')
+                return
+            refused = [n for (n, _), r in zip(entries, results) if not r.successful]
+            if refused or len(results) != len(entries):
+                finish(False, 'crazyflie_server refused ' + (', '.join(refused) or 'them'))
+            else:
+                finish(True, 'set ' + ', '.join(f'{n}={v}' for n, v in entries))
+
+        future.add_done_callback(answered)
+        return future
+
+    def shutdown_robot(self):
+        """On exit, on the robot: thrust.off several times, then firmware.on_stop, as the
+        reference did. Nothing in the sim."""
+        if self.gate.mode != 'button':
+            return
+        for _ in range(10):
+            self._publish_off()
+            time.sleep(0.01)
+        self.get_logger().info('Exit: motors off sent')
+        if self.fw_on_stop:
+            future = self._set_firmware(self.fw_on_stop, 'firmware.on_stop')
+            if future is not None:
+                rclpy.spin_until_future_complete(self, future, timeout_sec=1.0)
+
+    def _tilt(self):
+        """The body's tilt [rad] from the state's orientation."""
+        return math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (self.ori_x ** 2 + self.ori_y ** 2))))
+
     # ------------------------------------------------------------------
     #  Compute foot contact position in world frame
     # ------------------------------------------------------------------
@@ -528,7 +801,10 @@ class hopcopter(Node):
 
     def _total_prop_force(self):
         """Total upward propeller force [N] from the four motor PWMs, using the
-        Gazebo MulticopterMotorModel: omega=0.04076521*pwm+380.8359, F=k*omega^2."""
+        Gazebo MulticopterMotorModel: omega=0.04076521*pwm+380.8359, F=k*omega^2. nan without
+        the model (energy.motor_model 'none': the robot)."""
+        if self.motor_model != 'gazebo':
+            return math.nan
         k = 28e-8
         total = 0.0
         for pwm in (self.motor_m1, self.motor_m2, self.motor_m3, self.motor_m4):
@@ -562,9 +838,13 @@ class hopcopter(Node):
         self.vel_y = msg.twist.twist.linear.y
         self.vel_z = msg.twist.twist.linear.z
 
-        # Differentiate the pose on the message stamps (sim time)
+        # Differentiate the pose on the message stamps (sim time); velocity_source 'odom' takes the
+        # twist instead, in the world frame
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        if self._odom_prev is not None:
+        if self.velocity_source == 'odom':
+            if self.ori_x or self.ori_y or self.ori_z or self.ori_w:
+                self.dvel_x, self.dvel_y, self.dvel_z = (float(c) for c in self._world_velocity())
+        elif self._odom_prev is not None:
             dt = stamp - self._odom_prev[0]
             if dt > 0.0:
                 self.dvel_x = (self.pos_x - self._odom_prev[1]) / dt
@@ -572,6 +852,7 @@ class hopcopter(Node):
                 self.dvel_z = (self.pos_z - self._odom_prev[3]) / dt
         self._odom_prev = (stamp, self.pos_x, self.pos_y, self.pos_z)
         self.odom_stamp = stamp
+        self.gate.note_state(time.monotonic())
 
         # FOR DEBUGGING: track jumping state if conditions
         self.condition_log = []
@@ -762,7 +1043,8 @@ class hopcopter(Node):
         self.motor_fw_ms = msg.timestamp
 
     def robot_pose(self, msg):
-        print("At robot_pose()")
+        if self.debug_prints:
+            print("At robot_pose()")
 
         self.current_pos = msg.pose.position
         self.current_ori = msg.pose.orientation
@@ -954,15 +1236,16 @@ class hopcopter(Node):
         self._publish_decision(d, hop, foot, ground_p)
         return d, hop
 
-    def _sim_stamp(self):
-        """The latest Gazebo odometry stamp (sim time) as a message stamp."""
+    def _state_stamp(self):
+        """The latest odometry stamp (Gazebo's sim time; on the robot hopcopter_state's, wall time)
+        as a message stamp."""
         sec = int(self.odom_stamp)
         return TimeMsg(sec=sec, nanosec=int(round((self.odom_stamp - sec) * 1e9)) % 1000000000)
 
     def _publish_decision(self, d, hop, foot, ground):
         """The waypoint decision of this apex, for the planner (/hopcopter/apex_decision)."""
         msg = ApexDecision()
-        msg.header.stamp = self._sim_stamp()
+        msg.header.stamp = self._state_stamp()
         msg.header.frame_id = 'world'
         msg.path_id = 0.0 if self.path_id is None or not self.tracker.path else float(self.path_id)
         msg.mode = d.mode
@@ -1078,6 +1361,15 @@ class hopcopter(Node):
         yaw fix, drifts from it when the body tilts both ways: -3.5 deg at 14/14 deg.)"""
         return heading_of(self.ori_x, self.ori_y, self.ori_z, self.ori_w)
 
+    def _cf_columns(self, robot_euler):
+        """The attitude CSV's firmware columns (/cf_1/pose); empty without it (the robot)."""
+        if self.current_pos is None or robot_euler is None:
+            return [''] * 7
+        return [f'{self.cf_pose_stamp:.6f}',
+                f'{self.current_pos.x:.6f}', f'{self.current_pos.y:.6f}', f'{self.current_pos.z:.6f}',
+                f'{math.degrees(robot_euler[2]):.4f}', f'{-math.degrees(robot_euler[1]):.4f}',
+                f'{math.degrees(robot_euler[0]):.4f}']
+
     def saturation(self, x, max_x, min_x):
         if x > max_x:
             return max_x
@@ -1087,10 +1379,21 @@ class hopcopter(Node):
             return x
 
     def RPYT_commands(self):
-        print("At RPYT_commands")
-        
+        if self.debug_prints:
+            print("At RPYT_commands")
+
+        # On the robot (start.mode 'button'): the watchdogs, and nothing but thrust.off before the
+        # operator's Start and after a stop
+        if self.gate.mode == 'button':
+            ev = self.gate.tick(time.monotonic(), (self.pos_x, self.pos_y, self.pos_z), self._tilt())
+            if ev is not None:
+                self._on_stopped(ev[1])
+            if not self.gate.running:
+                self._publish_off()
+                return
+
         # Check if Pose information is available
-        if self.current_pos is None or self.current_ori is None:
+        if self.wait_for_cf_pose and (self.current_pos is None or self.current_ori is None):
             self.get_logger().warn("Pose not received yet.")
             return
 
@@ -1134,11 +1437,13 @@ class hopcopter(Node):
         PID_y_flight.update_reference(self.desired_y, self.desired_y_dot)
         PID_z_flight.update_reference(self.desired_z, self.desired_z_dot)
 
-        # Firmware data, converting quat to euler
-        quat = [self.current_ori.x, self.current_ori.y, self.current_ori.z, self.current_ori.w]
-        # Intrinsic ZYX (yaw, pitch, roll): the firmware's convention, the frame of des_roll/pitch.
-        # (Extrinsic 'zyx' was logged before the yaw fix: the same to second order at heading 0.)
-        robot_euler = Rotation.from_quat(quat).as_euler('ZYX', degrees=False) # in radians
+        # Firmware data, converting quat to euler (none on the robot, without /cf_1/pose)
+        robot_euler = None
+        if self.current_ori is not None:
+            quat = [self.current_ori.x, self.current_ori.y, self.current_ori.z, self.current_ori.w]
+            # Intrinsic ZYX (yaw, pitch, roll): the firmware's convention, the frame of des_roll/pitch.
+            # (Extrinsic 'zyx' was logged before the yaw fix: the same to second order at heading 0.)
+            robot_euler = Rotation.from_quat(quat).as_euler('ZYX', degrees=False) # in radians
 
         # Gazebo ground truth data, converting quat to euler
         gzgt_quat = [self.ori_x, self.ori_y, self.ori_z, self.ori_w]
@@ -1180,7 +1485,8 @@ class hopcopter(Node):
         # jummping controller
         if not self.flight_enable and self.controller_start_flag:
             # jumping state tracking
-            self.JSTO.step(self.az, self.Diff_Z.data_rate) # pass acceleration in the z direction
+            # pass acceleration in the z direction, and the vertical speed (velocity_source)
+            self.JSTO.step(self.az, self.dvel_z if self.velocity_source == 'odom' else self.Diff_Z.data_rate)
 
             # Powered climb toward this climb's target apex. The differentiated pose is world frame
             # and right from the first tick after liftoff (the odom twist is body frame and reads
@@ -1239,7 +1545,7 @@ class hopcopter(Node):
                 # near-certain height for the LiDAR mapper
                 self.current_ground_z = foot_z
                 contact = PointStamped()
-                contact.header.stamp = self._sim_stamp()
+                contact.header.stamp = self._state_stamp()
                 contact.header.frame_id = 'world'
                 contact.point.x, contact.point.y, contact.point.z = foot_x, foot_y, foot_z
                 self.foot_contact_pub.publish(contact)
@@ -1326,33 +1632,34 @@ class hopcopter(Node):
                     self.condition_log.append("1")
                     # The landing attitude at the current heading (the apex's while it holds)
                     roll_flight, pitch_flight = tilt_rp(self._z_land_cmd, angle_yaw)
-                    thrust_flight = 1000  # unpowered falling
+                    thrust_flight = self.thrust_idle  # unpowered falling
                     if self._reset_attitude_pid:
-                        thrust_flight = 0     # resets the firmware's attitude PIDs (see __init__)
+                        if self.apex_reset:
+                            thrust_flight = 0     # resets the firmware's attitude PIDs (see __init__)
                         self._reset_attitude_pid = False
                 elif self.JSTO.jumping_state == 2:
                     self.condition_log.append("2")
-                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw,  1000 # stance, unpowered swing
+                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw, self.thrust_idle  # stance, unpowered swing
                 elif self.JSTO.jumping_state == 3 and self._push_on:
                     self.condition_log.append("3_true")
                     roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw,  self.powered_climbing_thrust  # powered climbing
                     push_active = True
                 elif self.JSTO.jumping_state == 3:
                     self.condition_log.append("3_false")
-                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw, 1000  # climbing
+                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw, self.thrust_idle  # climbing
                 else:
                     self.condition_log.append("Not_123")
-                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw,  1000  # this cannot be reached
+                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw, self.thrust_idle  # this cannot be reached
                 if self.ready_to_drop:
                     self.condition_log.append("ready_to_drop")
-                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw,  1000
+                    roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, self.desired_yaw, self.thrust_idle
                     push_active = False
                 # Turn only in the phases yaw_gate allows, and no faster (see __init__)
                 cap = self._yaw_rate_cap(self.JSTO.jumping_state, push_active)
                 yaw_flight = -yaw_rate_cmd(self.desired_yaw, angle_yaw, self.yaw_kp, cap)
         else:
             self.condition_log.append("false")
-            roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, 0, 0
+            roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, 0, self.thrust_off
 
         # --- Log commanded vs actual attitude (yaw_flight is a rate, so log the yaw angle target) ---
         self.att_csv_writer.writerow([
@@ -1367,10 +1674,7 @@ class hopcopter(Node):
             f'{thrust_flight:.0f}', int(push_active),
             f'{self.motor_m1:.0f}', f'{self.motor_m2:.0f}', f'{self.motor_m3:.0f}', f'{self.motor_m4:.0f}',
             self.motor_fw_ms,
-            f'{self.cf_pose_stamp:.6f}',
-            f'{self.current_pos.x:.6f}', f'{self.current_pos.y:.6f}', f'{self.current_pos.z:.6f}',
-            f'{math.degrees(robot_euler[2]):.4f}', f'{-math.degrees(robot_euler[1]):.4f}',
-            f'{math.degrees(robot_euler[0]):.4f}',
+            *self._cf_columns(robot_euler),
             f'{-yaw_flight:.2f}',
         ])
         self._att_rows += 1
@@ -1397,15 +1701,26 @@ class hopcopter(Node):
         # Remember this tick's 3D speed for next tick's pre-impact landing velocity
         self._prev_speed = math.sqrt(self.vel_x**2 + self.vel_y**2 + self.vel_z**2)
     
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main():
     print("Running node")
-    rclpy.init(args=sys.argv)
+    # Ctrl-C and SIGTERM end the spin with KeyboardInterrupt and leave the context up, so that on
+    # the robot the motors-off commands still go out (rclpy's own handler would shut it down first)
+    rclpy.init(args=sys.argv, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGTERM, _interrupt)
     node = hopcopter(uri)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         node.get_logger().info('Shutting down.')
     finally:
+        try:
+            node.shutdown_robot()
+        except Exception as e:  # noqa: BLE001
+            node.get_logger().error(f'shutdown_robot: {e}')
         # Close the landing-point CSV file
         if hasattr(node, 'csv_file') and not node.csv_file.closed:
             node.csv_file.close()
@@ -1419,7 +1734,7 @@ def main():
         if hasattr(node, 'dec_csv_file') and not node.dec_csv_file.closed:
             node.dec_csv_file.close()
     node.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -43,9 +43,9 @@ from hopping_robot.JumpLib.jumping_model import LinearJumpingController
 from hopping_robot.JumpLib.jumping_model import InPlaneJumpingModel
 from hopping_robot.JumpLib.waypoint_tracker import WaypointTracker
 from hopping_robot.JumpLib.push_controller import PushController, push_accel
-from hopping_robot.JumpLib.takeoff_solver import (HopModel, clearance_apex, composed_terrain, dilate,
-                                                  tilt_of, unit)
-from hopping_robot.JumpLib.touchdown import march_touchdown
+from hopping_robot.JumpLib.takeoff_solver import HopModel, tilt_of
+from hopping_robot.JumpLib.hop_controller import ElevationMap, HopController
+from hopping_robot.JumpLib.rl_policy import ApexResidual, MlpPolicy
 from hopping_robot.JumpLib.heading import face_heading, heading_of, tilt_rp, wrap_pi, yaw_rate_cmd
 
 uri = uri_helper.uri_from_env(default='udp://0.0.0.0:19850') # radio://0/80/2M/E7E7E7E7E7
@@ -99,13 +99,44 @@ class trajectory(object):
             desired_y = self.origin_y + self.reverse_R  * math.sin(4 * math.pi *(self.index - trans_step) / N_cycle)
         return desired_x, desired_y
 
+def _shared(name):
+    """An attribute kept in the apex decision (self.ctrl, JumpLib/hop_controller.py), so hopcopter
+    and hopsim decide with the same state and constants."""
+    return property(lambda self: getattr(self.ctrl, name), lambda self, v: setattr(self.ctrl, name, v))
+
+
 class hopcopter(Node):
     """Example that connects to a Crazyflie and ramps the motors up/down and
     the disconnects"""
 
+    # The steering apex's state and constants live in HopController (docs/RL_hopping.md, S2)
+    tracker = _shared('tracker')
+    hop_model = _shared('hop_model')
+    LSE = _shared('LSE')
+    current_ground_z = _shared('current_ground_z')
+    desired_rel_z = _shared('desired_rel_z')
+    face_waypoint = _shared('face_waypoint')
+    face_min_dist = _shared('face_min_dist')
+    landing_tilt_max = _shared('landing_tilt_max')
+    bottom_clearance = _shared('bottom_clearance')
+    side_clearance = _shared('side_clearance')
+    robot_radius = _shared('robot_radius')
+    lidar_steep_noise = _shared('lidar_steep_noise')
+    apex_clear_margin = _shared('apex_clear_margin')
+    clearance_active_tol = _shared('clearance_active_tol')
+    clearance_start_exempt = _shared('clearance_start_exempt')
+    apex_raise_max = _shared('apex_raise_max')
+    pump_apex_max = _shared('pump_apex_max')
+    _decision = _shared('_decision')
+    _touchdown_since_decision = _shared('_touchdown_since_decision')
+    _last_td = _shared('_last_td')
+
     def __init__(self, link_uri):
         # Initiate ROS2 node
         super().__init__('hopcopter')
+        # The apex decision (predict the touchdown, decide the waypoint, solve the takeoff), shared
+        # with hopsim; the constants set below go into it
+        self.ctrl = HopController()
 
         print('Connecting to %s' % link_uri)
 
@@ -170,7 +201,15 @@ class hopcopter(Node):
         self.imu_stamp = 0.0   # sim time [s]
 
         # This is used to obtain velocity and position/orientation from Gazebo ground truth
-        self.gz_odom = self.create_subscription(Odometry, '/cf_0/odom', self.gz_odom_velocity, 50)
+        # topics.odom: the state the controller runs on (Gazebo's truth by default; an estimator's
+        # odometry, e.g. the hardware branch's hopcopter_state, otherwise). velocity_source: 'diff'
+        # differentiates its pose (the phase detector and the push), 'odom' uses its twist
+        # (an estimator's velocity; docs/RL_hopping.md, C1)
+        self.velocity_source = self.declare_parameter('velocity_source', 'diff').value
+        if self.velocity_source not in ('diff', 'odom'):
+            raise ValueError(f"velocity_source must be 'diff' or 'odom', not {self.velocity_source!r}")
+        odom_topic = self.declare_parameter('topics.odom', '/cf_0/odom').value
+        self.gz_odom = self.create_subscription(Odometry, odom_topic, self.gz_odom_velocity, 50)
         self.vel_x, self.vel_y, self.vel_z = 0.0, 0.0, 0.0
         self.pos_x, self.pos_y, self.pos_z = 0.0, 0.0, 0.0
         self.ori_x, self.ori_y, self.ori_z, self.ori_w = 0.0, 0.0, 0.0, 0.0
@@ -238,6 +277,20 @@ class hopcopter(Node):
         # desired_rel_z is a ROS parameter so an in-place apex sweep can change it
         # at runtime: ros2 param set /hopcopter desired_rel_z 1.0
         self.desired_rel_z = self.declare_parameter('desired_rel_z', 0.8).value
+        # controller_mode 'rl' adds the trained apex residual (rl_policy_path, an .npz from
+        # rl/train.py) to every steered hop, behind its shield; 'classical' (default) does not
+        self.controller_mode = self.declare_parameter('controller_mode', 'classical').value
+        rl_path = self.declare_parameter('rl_policy_path', '').value
+        self.rl_residual = None
+        self._rl_info = None
+        self._apex_ev = {}
+        if self.controller_mode == 'rl':
+            if not rl_path:
+                raise ValueError("controller_mode 'rl' needs rl_policy_path")
+            self.rl_residual = ApexResidual(MlpPolicy(rl_path), self.ctrl)
+            self.get_logger().info(f'RL apex residual from {rl_path}')
+        elif self.controller_mode != 'classical':
+            raise ValueError(f"controller_mode must be 'classical' or 'rl', not {self.controller_mode!r}")
         self.desired_z = self.desired_rel_z
         # Heading. With face_waypoint the robot turns to face each hop's target: the steering apex
         # that decides a hop sets the heading toward it (hops shorter than face_min_dist keep the
@@ -283,28 +336,17 @@ class hopcopter(Node):
         # the last foot contact's ground: where the map has no ground to offer, the robot is most
         # likely still at the height it last stood on.
         self.current_ground_z = 0.0
-        self._emap_data = None       # flat float array of the "elevation" layer
+        # The map itself is the controller's (self.ctrl.emap, a JumpLib/hop_controller.ElevationMap).
         # A LiDAR map (hopcopter_perception) has an upper_bound layer: its NaN cells are unseen,
         # not infinitely tall. Unseen cells with a bound are terrain at the bound for the
         # clearance re-check (as for the planner); for the touchdown march they have no ground
         # (the planner never lands there), and for a takeoff ground they fall back to the last
         # foot contact. Without the layer (the hand-made maps) NaN stays an obstacle.
         self._emap_lidar = False
-        self._emap_bound = None      # flat float array of the "upper_bound" layer
         self._emap_cb_ms = []        # elevation_map_callback's run times, logged every 20 maps
-        self._emap_floor = 0.0       # lowest ground on the map: the touchdown march ends there
         self._last_td = None         # the last predicted touchdown (JumpLib/touchdown.py), logged
-        self._emap_res = 0.0
-        self._emap_cx = 0.0          # map center (world) x
-        self._emap_cy = 0.0          # map center (world) y
         self._emap_nrows = 0         # cells along x
         self._emap_ncols = 0         # cells along y
-        self._emap_outer_start = 0
-        self._emap_inner_start = 0
-        # The map as grid[ix, iy] (x, y increasing), dilated for the clearance re-check
-        self._emap_field = None
-        self._emap_grid = None          # the same grid undilated (the clearance start exemption)
-        self._emap_origin = (0.0, 0.0)  # lower corner of cell (0, 0)
 
         # Subscribe to trajectory from the ballistic motion planner
         # (Marker id=400 contract)
@@ -502,6 +544,9 @@ class hopcopter(Node):
             'td_kind', 'td_ground', 'td_steps',
             # the heading at this apex (Gazebo) and the one commanded from it on (face_waypoint)
             'heading_deg', 'heading_cmd_deg',
+            # controller_mode 'rl': the residual action (in [-1, 1]) and the shield's step (0 none,
+            # 1-3 halved, 4 dropped)
+            'rl_a_along', 'rl_a_across', 'rl_a_apex', 'rl_shield',
         ])
         self.get_logger().info(f'Apex-decision CSV: {dec_csv_filename}')
 
@@ -564,7 +609,10 @@ class hopcopter(Node):
 
         # Differentiate the pose on the message stamps (sim time)
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        if self._odom_prev is not None:
+        if self.velocity_source == 'odom':
+            # the estimator's velocity (its body-frame twist, rotated to the world frame)
+            self.dvel_x, self.dvel_y, self.dvel_z = (float(c) for c in self._world_velocity())
+        elif self._odom_prev is not None:
             dt = stamp - self._odom_prev[0]
             if dt > 0.0:
                 self.dvel_x = (self.pos_x - self._odom_prev[1]) / dt
@@ -615,35 +663,15 @@ class hopcopter(Node):
             else:
                 nrows = int(round(msg.info.length_x / msg.info.resolution))
                 ncols = int(round(msg.info.length_y / msg.info.resolution))
-            self._emap_res = msg.info.resolution
-            self._emap_cx = msg.info.pose.position.x
-            self._emap_cy = msg.info.pose.position.y
             self._emap_nrows = nrows
             self._emap_ncols = ncols
-            self._emap_outer_start = msg.outer_start_index
-            self._emap_inner_start = msg.inner_start_index
-            self._emap_data = np.asarray(arr.data, dtype=np.float64)
             self._emap_lidar = 'upper_bound' in layers
-            self._emap_bound = (np.asarray(msg.data[layers.index('upper_bound')].data, dtype=np.float64)
-                                if self._emap_lidar else None)
-            finite = self._emap_data[np.isfinite(self._emap_data)]
-            self._emap_floor = float(finite.min()) if finite.size else self.current_ground_z
-            # grid[ix, iy] with x and y increasing: grid_map's row ru = nrows - 1 - ix, col
-            # cu = ncols - 1 - iy, both stored circularly from the start indices
-            rb = (np.arange(nrows) + msg.inner_start_index) % nrows
-            cb = (np.arange(ncols) + msg.outer_start_index) % ncols
-            grid = self._emap_data.reshape(ncols, nrows)[np.ix_(cb, rb)].T[::-1, ::-1]
-            if self._emap_lidar:
-                # The planner's composed field: measured height, else the upper bound, else an
-                # obstacle (NaN, which dilate() makes infinitely tall)
-                bound = self._emap_bound.reshape(ncols, nrows)[np.ix_(cb, rb)].T[::-1, ::-1]
-                grid = composed_terrain(grid, bound)
-            self._emap_grid = grid
-            noise = self.lidar_steep_noise if self._emap_lidar else 0.0
-            self._emap_field = dilate(grid, self._emap_res,
-                                      self.robot_radius + self.side_clearance, steep_noise=noise)
-            self._emap_origin = (self._emap_cx - 0.5 * nrows * self._emap_res,
-                                 self._emap_cy - 0.5 * ncols * self._emap_res)
+            bound = msg.data[layers.index('upper_bound')].data if self._emap_lidar else None
+            self.ctrl.set_map(ElevationMap(
+                arr.data, nrows, ncols, msg.info.resolution, msg.info.pose.position.x,
+                msg.info.pose.position.y, msg.outer_start_index, msg.inner_start_index, bound,
+                dilate_radius=self.robot_radius + self.side_clearance,
+                lidar_steep_noise=self.lidar_steep_noise))
         except Exception as e:
             self.get_logger().error(f"Error in elevation_map_callback: {e}")
         self._emap_cb_ms.append(1e3 * (time.perf_counter() - t_cb))
@@ -655,32 +683,14 @@ class hopcopter(Node):
             self._emap_cb_ms = []
 
     def _ground_elevation_at(self, x, y, unseen=None):
-        """Nearest-cell ground elevation at world (x, y) from the 2.5D map.
-
-        Returns the last foot contact's ground when there is no map, the query falls
-        outside it, or the cell is an obstacle (NaN on the wire). On a LiDAR map a NaN cell is
-        unseen, and `unseen`, if given, is returned for it instead (the touchdown march passes
-        the floor, so a fall over unseen ground goes on through it)."""
-        if self._emap_data is None or self._emap_res <= 0.0:
-            return self.current_ground_z
-        res = self._emap_res
-        nrows, ncols = self._emap_nrows, self._emap_ncols
-        # grid_map index convention: index 0 sits at the max-x/max-y corner, so
-        # increasing row/col index moves toward decreasing world x/y.
-        ru = int(round(0.5 * (nrows - 1) - (x - self._emap_cx) / res))
-        cu = int(round(0.5 * (ncols - 1) - (y - self._emap_cy) / res))
-        if ru < 0 or ru >= nrows or cu < 0 or cu >= ncols:
-            return self.current_ground_z
-        rb = (ru + self._emap_inner_start) % nrows
-        cb = (cu + self._emap_outer_start) % ncols
-        z = self._emap_data[cb * nrows + rb]
-        if not math.isfinite(z):
-            return unseen if (self._emap_lidar and unseen is not None) else self.current_ground_z
-        return float(z)
+        """Nearest-cell ground elevation at world (x, y) from the 2.5D map (HopController.ground_at):
+        the last foot contact's ground off the map or on an obstacle; `unseen` for a LiDAR map's
+        unseen cell, if given."""
+        return self.ctrl.ground_at(x, y, unseen)
 
     def _is_unseen(self, x, y):
         """A LiDAR map's cell at (x, y) has no measured height."""
-        return self._emap_lidar and math.isnan(self._ground_elevation_at(x, y, unseen=math.nan))
+        return self.ctrl.is_unseen(x, y)
 
     def trajectory_callback(self, msg: Marker) -> None:
         """Handle incoming trajectory messages from /ballistic_trajectory"""
@@ -815,115 +825,30 @@ class hopcopter(Node):
         return R.apply([self.vel_x, self.vel_y, self.vel_z])
 
     def _predict_touchdown(self, z, v, axis, abs_time):
-        """The current fall's touchdown, from the CoM at height z moving at world velocity v, with
-        the body z axis at touchdown `axis` (the foot lands off the CoM along it, and the fall's g'
-        depends on its tilt). The fall is marched over the cached map to where the foot first meets
-        the ground (JumpLib/touchdown.py), so a pad between the apex and a gap's floor is not
-        missed. Returns the CoM touchdown (x, y), the fall height and time, the arrival velocity
-        and the ground height there."""
-        g_fall = self.hop_model.fall_g(tilt_of(axis))
-        floor = min(self._emap_floor, self.current_ground_z)
-        td = march_touchdown((self.pos_x, self.pos_y, z), v, axis, self.leg_length, g_fall,
-                             lambda x, y: self._ground_elevation_at(x, y, unseen=floor), floor)
-        self._last_td = td
-        self.LSE.estimation_now(v[0], v[1], td.t, self.pos_x, self.pos_y, abs_time)
-        w = max(-v[2], 0.0)
-        # A touchdown on unseen ground (a miss; the planner never lands there) takes off from
-        # the last foot contact's height, not the floor the march fell through to
-        ground = self.current_ground_z if self._is_unseen(*td.foot) else td.ground
-        return td.com, td.h, td.t, np.array([v[0], v[1], -(w + g_fall * td.t)]), ground
-
-    def _lookahead_axis(self, j, v_land):
-        """The body z axis expected at the touchdown on waypoint j, which sets where the foot lands
-        relative to the CoM: the stance that turns the arrival v_land into the takeoff toward
-        waypoint j + 1 (straight up at the last waypoint, which stops), under the tilt guard. That
-        takeoff is estimated as a ballistic hop; its corrections move the axis by under a degree."""
-        m = self.hop_model
-        path = self.tracker.path
-        if j + 1 < len(path):
-            (x0, y0, _), (x1, y1, h1) = path[j], path[j + 1]
-            dz = self._ground_elevation_at(x1, y1) - self._ground_elevation_at(x0, y0)
-            t = math.sqrt(2.0 * h1 / m.g_up) + math.sqrt(2.0 * max(h1 - dz, 0.01) / m.g_down)
-            v_leg = math.sqrt(m.eta) * float(np.linalg.norm(v_land))
-            c = min(math.hypot(x1 - x0, y1 - y0) / t / v_leg, math.cos(m.alpha_min))
-            d_out = unit(math.atan2(y1 - y0, x1 - x0), math.acos(c))
-        else:
-            d_out = np.array([0.0, 0.0, 1.0])
-        d_out, _ = m.limit_tilt(v_land, d_out, self.landing_tilt_max)
-        return m.stance(v_land, d_out)[0]
-
-    def _solve_hop(self, d, foot, v_in, ground_p):
-        """The next takeoff for decision d, from a foot touchdown at foot arriving at v_in.
-
-        track/retry hops go to their waypoint at its target apex, re-checked for clearance from
-        where the robot actually lands; goal/hold/idle hop in place at desired_rel_z. A hop the
-        leg cannot fly, or one whose apex cannot clear the terrain, hops in place instead (the
-        tracker then retries it, and holds after max_retries). The commanded takeoff then passes
-        the braking tilt guard. Returns a dict for the command and the log."""
-        m = self.hop_model
-        up = np.array([0.0, 0.0, 1.0])
-        if d.mode in ('track', 'retry'):
-            x, y, h = self.tracker.path[d.land]
-            target, j = np.array([x, y]), d.land
-        else:
-            target, h, j = np.array([d.aim_x, d.aim_y]), self.desired_rel_z, None
-        dz = self._ground_elevation_at(*target) - ground_p
-        # The foot lands off the CoM along the next landing attitude, which depends on the arrival
-        # there: solve, look ahead, solve again
-        z_next = up
-        f = m.solve(foot, v_in, target, h, dz, z_next)
-        if f.mode != 'pump' and j is not None:
-            z_next = self._lookahead_axis(j, f.v_land)
-            f = m.solve(foot, v_in, target, h, dz, z_next)
-        raised = 0.0
-        if f.mode != 'pump' and j is not None and self._emap_field is not None:
-            need = clearance_apex(self._emap_field, self._emap_origin, self._emap_res, foot, target,
-                                  ground_p, ground_p + dz, self.bottom_clearance,
-                                  active_tol=self.clearance_active_tol, terrain=self._emap_grid,
-                                  start_exempt=self.clearance_start_exempt)
-            if need > f.apex:
-                raised = need + self.apex_clear_margin - h
-                if raised > self.apex_raise_max:
-                    f.mode, f.v_h_need = 'blocked', None
-                else:
-                    f = m.solve(foot, v_in, target, h + raised, dz, z_next)
-        solve = f.mode
-        if f.mode in ('pump', 'blocked'):
-            # Hop in place, high enough that the leg can fly the hop from the next landing
-            h_in = m.pump_height(f.v_h_need) + 0.05 if f.v_h_need else h
-            h = min(max(h_in, self.desired_rel_z), self.pump_apex_max)
-            raised, target, dz, z_next = 0.0, foot, 0.0, up
-            f = m.solve(foot, v_in, target, h, dz, z_next)
-        d_cmd, tilt_needed = m.limit_tilt(v_in, f.d_out, self.landing_tilt_max)
-        f_cmd = f if tilt_needed <= self.landing_tilt_max else m.forward(foot, v_in, d_cmd, h + raised, dz, z_next)
-        z_land, _, theta_v = m.stance(v_in, d_cmd)
-        return {'f': f, 'f_cmd': f_cmd if f_cmd is not None else f, 'd_cmd': d_cmd,
-                'z_land': z_land, 'theta_v': theta_v, 'tilt_needed': tilt_needed, 'apex': h + raised,
-                'raised': raised, 'solve': solve, 'ground': ground_p}
+        """The current fall's touchdown (HopController.predict_touchdown), from the CoM at height z
+        moving at world velocity v, with the body z axis at touchdown `axis`. Returns the CoM
+        touchdown (x, y), the fall height and time, the arrival velocity and the ground there."""
+        return self.ctrl.predict_touchdown((self.pos_x, self.pos_y), z, v, axis, abs_time)
 
     def _decide_and_steer(self, z_apex, v, yaw, abs_time):
         """At a steering apex: decide what the next hop aims at from where this flight will land,
         solve its takeoff, and command the landing attitude that launches it. The touchdown
         depends on the landing attitude (the foot lands off the CoM along it, and the fall's g'
         depends on its tilt), so decide and solve twice. Returns the decision and the log."""
-        land_before = self.tracker.land
-        decided = self._touchdown_since_decision or self._decision is None
-        z_land = np.array([0.0, 0.0, 1.0])
-        for _ in range(2):
-            com, fall_h, fall_t, v_in, ground_p = self._predict_touchdown(z_apex, v, z_land, abs_time)
-            foot = com - self.leg_length * z_land[:2]
-            d = self.tracker.decide(*foot) if decided else self._decision
-            hop = self._solve_hop(d, foot, v_in, ground_p)
-            z_land = hop['z_land']
+        d, hop, prev = self.ctrl.decide_and_steer((self.pos_x, self.pos_y), z_apex, v, abs_time)
+        self._rl_info = None
+        if self.rl_residual is not None:
+            # The RL residual on the classical hop, shielded (JumpLib/rl_policy.py)
+            ev = dict(self._apex_ev, v=v, z_f=z_apex)
+            self.rl_residual.prepare(ev, (self.ori_x, self.ori_y, self.ori_z, self.ori_w), d, hop)
+            hop = self.rl_residual.after(d, hop, self.rl_residual.policy(self.rl_residual.last_obs))
+            self._rl_info = self.rl_residual.last_info
+        foot, ground_p, decided = hop['foot'], hop['ground'], hop['decided']
         if self._last_td.kind == 'edge':
             self.get_logger().warn(
                 f"Apex: the foot is predicted to meet a surface from its side at "
                 f"({foot[0]:.2f}, {foot[1]:.2f}), ground {ground_p:.2f}")
         if decided:
-            prev = self._decision
-            self.tracker.apply(d)
-            self._decision = d
-            self._touchdown_since_decision = False
             if prev is None or (prev.mode, prev.land) != (d.mode, d.land):
                 msg = (f"Apex: landing at ({foot[0]:.2f}, {foot[1]:.2f}), {d.mode} -> aim at "
                        f"({d.aim_x:.2f}, {d.aim_y:.2f})"
@@ -949,8 +874,6 @@ class hopcopter(Node):
             self.desired_yaw = face_heading(d.mode, foot, (d.aim_x, d.aim_y), self.desired_yaw,
                                             self.face_min_dist)
         self.desired_x, self.desired_y = d.aim_x, d.aim_y
-        hop.update({'decided': decided, 'land_before': land_before, 'foot': foot, 'fall_h': fall_h,
-                    'fall_t': fall_t, 'v_in': v_in})
         self._publish_decision(d, hop, foot, ground_p)
         return d, hop
 
@@ -1055,6 +978,9 @@ class hopcopter(Node):
             *(['', '', ''] if self._last_td is None else
               [self._last_td.kind, f4(self._last_td.ground), self._last_td.steps]),
             f'{math.degrees(self._heading()):.3f}', f'{math.degrees(self.desired_yaw):.3f}',
+            *(['', '', '', ''] if hop is None or self._rl_info is None else
+              [f4(self._rl_info['action'][0]), f4(self._rl_info['action'][1]), f4(self._rl_info['action'][2]),
+               self._rl_info['shield']]),
         ])
         self.dec_csv_file.flush()
 
@@ -1180,7 +1106,8 @@ class hopcopter(Node):
         # jummping controller
         if not self.flight_enable and self.controller_start_flag:
             # jumping state tracking
-            self.JSTO.step(self.az, self.Diff_Z.data_rate) # pass acceleration in the z direction
+            z_rate = self.dvel_z if self.velocity_source == 'odom' else self.Diff_Z.data_rate
+            self.JSTO.step(self.az, z_rate) # pass acceleration in the z direction
 
             # Powered climb toward this climb's target apex. The differentiated pose is world frame
             # and right from the first tick after liftoff (the odom twist is body frame and reads
@@ -1283,6 +1210,7 @@ class hopcopter(Node):
                 if self.steering_enabled:
                     # Decide what the next hop aims at from where this flight lands, solve its
                     # takeoff, and command the landing attitude that launches it
+                    self._apex_ev = {'climb': climb, 'climb_apex': climb_apex}
                     _, hop = self._decide_and_steer(Z_f, v_world, angle_yaw, Abs_time)
                     target_apex, ground = hop['apex'], hop['ground']
                     fall = (hop['fall_h'], hop['fall_t'], hop['v_in'])

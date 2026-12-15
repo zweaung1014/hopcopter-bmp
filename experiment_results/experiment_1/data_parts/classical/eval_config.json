@@ -1,0 +1,27 @@
+{
+ "controllers": [
+  "C0",
+  "C1",
+  "C2"
+ ],
+ "levels": [
+  "N0v",
+  "N0",
+  "N1",
+  "N2",
+  "N3"
+ ],
+ "courses": [
+  "in_place",
+  "flat_out",
+  "flat_back",
+  "zigzag",
+  "low_wall_out",
+  "low_wall_back",
+  "stairs",
+  "lilypads"
+ ],
+ "seeds": 40,
+ "policy": "/home/zweminhtetaung/hopcopter-bmp/rl/runs/exp1/policy.npz",
+ "episodes": 4800
+}

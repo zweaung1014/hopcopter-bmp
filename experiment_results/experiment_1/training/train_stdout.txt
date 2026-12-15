@@ -1,0 +1,102 @@
+{'steps': 4000, 'wall_s': 47.8, 'scale': 0.323, 'levels': ['N0', 'N0v'], 'ep_return': -6.073616981506348, 'outcomes': {'tumble': 13, 'hold': 3, 'goal': 163, 'gap': 3, 'done': 18}}
+{'steps': 8000, 'wall_s': 101.1, 'scale': 0.347, 'levels': ['N0', 'N0v'], 'ep_return': -6.909405708312988, 'outcomes': {'tumble': 16, 'hold': 4, 'goal': 157, 'gap': 3, 'done': 20}}
+{'steps': 12000, 'wall_s': 158.3, 'scale': 0.37, 'levels': ['N0', 'N0v'], 'ep_return': -4.371367931365967, 'outcomes': {'done': 24, 'gap': 3, 'tumble': 12, 'goal': 161}}
+{'steps': 16000, 'wall_s': 216.9, 'scale': 0.393, 'levels': ['N0', 'N0v'], 'ep_return': -4.628682613372803, 'outcomes': {'tumble': 12, 'hold': 1, 'goal': 173, 'gap': 1, 'done': 13}}
+{'steps': 20000, 'wall_s': 278.3, 'scale': 0.417, 'levels': ['N0', 'N0v'], 'ep_return': -4.205145359039307, 'outcomes': {'tumble': 12, 'hold': 2, 'goal': 165, 'gap': 2, 'done': 19}}
+{'steps': 24000, 'wall_s': 339.8, 'scale': 0.44, 'levels': ['N0', 'N0v'], 'ep_return': -3.122687339782715, 'outcomes': {'tumble': 14, 'hold': 1, 'goal': 165, 'gap': 2, 'done': 18}}
+{'steps': 28000, 'wall_s': 423.8, 'scale': 0.463, 'levels': ['N0', 'N0v'], 'ep_return': -3.0660271644592285, 'outcomes': {'tumble': 17, 'hold': 1, 'goal': 159, 'gap': 2, 'done': 21}}
+{'steps': 32000, 'wall_s': 508.5, 'scale': 0.487, 'levels': ['N0', 'N0v'], 'ep_return': -1.8427014350891113, 'outcomes': {'done': 20, 'hold': 1, 'tumble': 16, 'goal': 163}}
+{'steps': 36000, 'wall_s': 594.5, 'scale': 0.51, 'levels': ['N0', 'N0v'], 'ep_return': -0.844333291053772, 'outcomes': {'done': 16, 'gap': 1, 'tumble': 14, 'goal': 169}}
+{'steps': 40000, 'wall_s': 680.1, 'scale': 0.533, 'levels': ['N0', 'N0v'], 'ep_return': -0.7832288146018982, 'outcomes': {'done': 21, 'gap': 2, 'tumble': 11, 'goal': 166}}
+{'steps': 44000, 'wall_s': 765.1, 'scale': 0.557, 'levels': ['N0', 'N0v'], 'ep_return': -0.5851746201515198, 'outcomes': {'done': 22, 'tumble': 15, 'goal': 163}}
+{'steps': 48000, 'wall_s': 850.7, 'scale': 0.58, 'levels': ['N0', 'N0v'], 'ep_return': 0.2711551785469055, 'outcomes': {'done': 23, 'gap': 1, 'tumble': 10, 'goal': 166}}
+{'steps': 52000, 'wall_s': 934.1, 'scale': 0.603, 'levels': ['N0', 'N0v'], 'ep_return': 0.037995222955942154, 'outcomes': {'done': 24, 'tumble': 13, 'goal': 163}}
+{'steps': 56000, 'wall_s': 1019.6, 'scale': 0.627, 'levels': ['N0', 'N0v'], 'ep_return': 0.01755378767848015, 'outcomes': {'done': 28, 'tumble': 12, 'goal': 160}}
+{'steps': 60000, 'wall_s': 1103.0, 'scale': 0.65, 'levels': ['N0', 'N0v'], 'ep_return': 0.6350014209747314, 'outcomes': {'done': 20, 'tumble': 11, 'goal': 169}}
+{'steps': 64000, 'wall_s': 1189.8, 'scale': 0.673, 'levels': ['N0', 'N0v'], 'ep_return': 1.0494017601013184, 'outcomes': {'done': 19, 'tumble': 10, 'goal': 171}}
+{'steps': 68000, 'wall_s': 1272.8, 'scale': 0.697, 'levels': ['N0', 'N0v'], 'ep_return': 0.936596691608429, 'outcomes': {'done': 28, 'tumble': 10, 'goal': 162}}
+{'steps': 72000, 'wall_s': 1356.6, 'scale': 0.72, 'levels': ['N0', 'N0v'], 'ep_return': 0.4658878445625305, 'outcomes': {'done': 19, 'gap': 2, 'tumble': 14, 'goal': 165}}
+{'steps': 76000, 'wall_s': 1441.6, 'scale': 0.743, 'levels': ['N0', 'N0v'], 'ep_return': 0.5392178893089294, 'outcomes': {'done': 25, 'gap': 1, 'tumble': 13, 'goal': 161}}
+{'steps': 80000, 'wall_s': 1527.9, 'scale': 0.767, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': 1.6838126182556152, 'outcomes': {'done': 17, 'tumble': 9, 'goal': 174}}
+{'steps': 84000, 'wall_s': 1613.7, 'scale': 0.79, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -3.291630744934082, 'outcomes': {'tumble': 18, 'timeout': 2, 'goal': 159, 'gap': 1, 'done': 20}}
+{'steps': 88000, 'wall_s': 1698.5, 'scale': 0.813, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.349130868911743, 'outcomes': {'tumble': 17, 'timeout': 1, 'goal': 167, 'gap': 1, 'done': 14}}
+{'steps': 92000, 'wall_s': 1756.8, 'scale': 0.837, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.9577836990356445, 'outcomes': {'tumble': 15, 'timeout': 1, 'goal': 165, 'gap': 3, 'done': 16}}
+{'steps': 96000, 'wall_s': 1813.1, 'scale': 0.86, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -4.115215301513672, 'outcomes': {'tumble': 22, 'timeout': 1, 'goal': 154, 'gap': 4, 'done': 19}}
+{'steps': 100000, 'wall_s': 1869.0, 'scale': 0.883, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.587099075317383, 'outcomes': {'tumble': 17, 'hold': 4, 'goal': 161, 'gap': 1, 'done': 17}}
+{'steps': 104000, 'wall_s': 1924.1, 'scale': 0.907, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -4.931892395019531, 'outcomes': {'tumble': 17, 'timeout': 2, 'goal': 149, 'gap': 3, 'done': 29}}
+{'steps': 108000, 'wall_s': 1980.6, 'scale': 0.93, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -3.4714550971984863, 'outcomes': {'tumble': 16, 'hold': 1, 'goal': 146, 'gap': 5, 'done': 32}}
+{'steps': 112000, 'wall_s': 2037.2, 'scale': 0.953, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.6664299964904785, 'outcomes': {'tumble': 13, 'timeout': 1, 'goal': 153, 'gap': 2, 'done': 31}}
+{'steps': 116000, 'wall_s': 2094.8, 'scale': 0.977, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.740057945251465, 'outcomes': {'done': 25, 'timeout': 1, 'tumble': 13, 'goal': 161}}
+{'steps': 120000, 'wall_s': 2151.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.9296069145202637, 'outcomes': {'done': 15, 'hold': 2, 'tumble': 12, 'goal': 171}}
+{'steps': 124000, 'wall_s': 2207.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.2424206733703613, 'outcomes': {'done': 15, 'gap': 3, 'tumble': 16, 'goal': 166}}
+{'steps': 128000, 'wall_s': 2263.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.2004408836364746, 'outcomes': {'tumble': 9, 'hold': 1, 'goal': 168, 'gap': 1, 'done': 21}}
+{'steps': 132000, 'wall_s': 2318.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.6004022359848022, 'outcomes': {'tumble': 11, 'timeout': 1, 'goal': 167, 'gap': 1, 'done': 20}}
+{'steps': 136000, 'wall_s': 2374.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.270827531814575, 'outcomes': {'tumble': 7, 'hold': 5, 'goal': 158, 'gap': 1, 'done': 29}}
+{'steps': 140000, 'wall_s': 2430.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -3.2024919986724854, 'outcomes': {'tumble': 12, 'hold': 5, 'timeout': 1, 'goal': 162, 'gap': 3, 'done': 17}}
+{'steps': 144000, 'wall_s': 2487.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.8028459548950195, 'outcomes': {'tumble': 12, 'hold': 2, 'timeout': 2, 'goal': 167, 'done': 17}}
+{'steps': 148000, 'wall_s': 2543.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.5314700603485107, 'outcomes': {'tumble': 8, 'timeout': 2, 'hold': 1, 'goal': 159, 'gap': 4, 'done': 26}}
+{'steps': 152000, 'wall_s': 2600.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.721676826477051, 'outcomes': {'done': 24, 'hold': 2, 'tumble': 13, 'goal': 161}}
+{'steps': 156000, 'wall_s': 2657.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -3.3008947372436523, 'outcomes': {'tumble': 19, 'hold': 1, 'goal': 161, 'gap': 2, 'done': 17}}
+{'steps': 160000, 'wall_s': 2713.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.1091268062591553, 'outcomes': {'done': 17, 'hold': 1, 'tumble': 12, 'goal': 170}}
+{'steps': 164000, 'wall_s': 2769.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.3204345703125, 'outcomes': {'tumble': 15, 'hold': 2, 'goal': 167, 'gap': 2, 'done': 14}}
+{'steps': 168000, 'wall_s': 2824.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.1658260822296143, 'outcomes': {'tumble': 10, 'hold': 1, 'goal': 170, 'gap': 2, 'done': 17}}
+{'steps': 172000, 'wall_s': 2880.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.0769224166870117, 'outcomes': {'done': 20, 'hold': 1, 'tumble': 14, 'goal': 165}}
+{'steps': 176000, 'wall_s': 2936.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.1535427570343018, 'outcomes': {'done': 19, 'tumble': 12, 'goal': 169}}
+{'steps': 180000, 'wall_s': 2993.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.7062568664550781, 'outcomes': {'done': 21, 'hold': 3, 'tumble': 12, 'goal': 164}}
+{'steps': 184000, 'wall_s': 3049.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.9837732315063477, 'outcomes': {'tumble': 7, 'hold': 2, 'goal': 160, 'gap': 3, 'done': 28}}
+{'steps': 188000, 'wall_s': 3106.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -2.7467880249023438, 'outcomes': {'done': 13, 'gap': 3, 'tumble': 22, 'goal': 162}}
+{'steps': 192000, 'wall_s': 3162.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.4968899488449097, 'outcomes': {'done': 15, 'gap': 2, 'tumble': 11, 'goal': 172}}
+{'steps': 196000, 'wall_s': 3217.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2'], 'ep_return': -1.0357425212860107, 'outcomes': {'tumble': 9, 'hold': 3, 'goal': 168, 'gap': 1, 'done': 19}}
+{'steps': 200000, 'wall_s': 3274.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -2.3696532249450684, 'outcomes': {'tumble': 12, 'timeout': 1, 'hold': 2, 'goal': 163, 'gap': 2, 'done': 20}}
+{'steps': 204000, 'wall_s': 3329.2, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.660633087158203, 'outcomes': {'tumble': 16, 'hold': 18, 'timeout': 8, 'goal': 136, 'gap': 2, 'done': 20}}
+{'steps': 208000, 'wall_s': 3384.9, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.798264503479004, 'outcomes': {'tumble': 15, 'timeout': 10, 'hold': 16, 'goal': 139, 'gap': 2, 'done': 18}}
+{'steps': 212000, 'wall_s': 3440.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -6.997705459594727, 'outcomes': {'tumble': 10, 'hold': 20, 'timeout': 2, 'goal': 147, 'gap': 2, 'done': 19}}
+{'steps': 216000, 'wall_s': 3496.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.903278350830078, 'outcomes': {'tumble': 21, 'hold': 14, 'timeout': 6, 'goal': 135, 'gap': 3, 'done': 21}}
+{'steps': 220000, 'wall_s': 3549.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.809614181518555, 'outcomes': {'tumble': 11, 'timeout': 3, 'hold': 16, 'goal': 146, 'gap': 3, 'done': 21}}
+{'steps': 224000, 'wall_s': 3604.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.821937561035156, 'outcomes': {'tumble': 14, 'hold': 17, 'timeout': 6, 'goal': 141, 'gap': 3, 'done': 19}}
+{'steps': 228000, 'wall_s': 3661.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -6.744232654571533, 'outcomes': {'tumble': 12, 'hold': 19, 'timeout': 1, 'goal': 148, 'gap': 3, 'done': 17}}
+{'steps': 232000, 'wall_s': 3717.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.360272407531738, 'outcomes': {'tumble': 16, 'hold': 23, 'timeout': 3, 'goal': 140, 'gap': 3, 'done': 15}}
+{'steps': 236000, 'wall_s': 3773.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.144009590148926, 'outcomes': {'tumble': 7, 'timeout': 6, 'hold': 17, 'goal': 153, 'gap': 2, 'done': 15}}
+{'steps': 240000, 'wall_s': 3830.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.86479377746582, 'outcomes': {'tumble': 14, 'hold': 29, 'timeout': 5, 'goal': 128, 'gap': 5, 'done': 19}}
+{'steps': 244000, 'wall_s': 3885.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.974675178527832, 'outcomes': {'tumble': 14, 'hold': 15, 'timeout': 6, 'goal': 133, 'gap': 5, 'done': 27}}
+{'steps': 248000, 'wall_s': 3940.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -11.157580375671387, 'outcomes': {'tumble': 17, 'hold': 20, 'timeout': 9, 'goal': 135, 'gap': 3, 'done': 16}}
+{'steps': 252000, 'wall_s': 3994.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.911617279052734, 'outcomes': {'tumble': 13, 'timeout': 3, 'hold': 24, 'goal': 143, 'gap': 2, 'done': 15}}
+{'steps': 256000, 'wall_s': 4050.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.416632652282715, 'outcomes': {'tumble': 16, 'hold': 20, 'timeout': 3, 'goal': 135, 'gap': 3, 'done': 23}}
+{'steps': 260000, 'wall_s': 4104.9, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.4683074951171875, 'outcomes': {'tumble': 12, 'hold': 19, 'timeout': 4, 'goal': 149, 'gap': 1, 'done': 15}}
+{'steps': 264000, 'wall_s': 4160.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.113689422607422, 'outcomes': {'tumble': 14, 'timeout': 6, 'hold': 17, 'goal': 141, 'gap': 4, 'done': 18}}
+{'steps': 268000, 'wall_s': 4215.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.319086074829102, 'outcomes': {'tumble': 9, 'timeout': 6, 'hold': 23, 'goal': 143, 'gap': 1, 'done': 18}}
+{'steps': 272000, 'wall_s': 4271.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.39747428894043, 'outcomes': {'tumble': 14, 'timeout': 2, 'hold': 22, 'goal': 141, 'gap': 1, 'done': 20}}
+{'steps': 276000, 'wall_s': 4325.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.224122524261475, 'outcomes': {'tumble': 5, 'timeout': 2, 'hold': 23, 'goal': 150, 'gap': 3, 'done': 17}}
+{'steps': 280000, 'wall_s': 4381.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.786772727966309, 'outcomes': {'tumble': 14, 'timeout': 2, 'hold': 29, 'goal': 135, 'gap': 1, 'done': 19}}
+{'steps': 284000, 'wall_s': 4437.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.77630615234375, 'outcomes': {'tumble': 13, 'timeout': 3, 'hold': 31, 'goal': 133, 'gap': 1, 'done': 19}}
+{'steps': 288000, 'wall_s': 4493.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.840415954589844, 'outcomes': {'tumble': 11, 'timeout': 4, 'hold': 30, 'goal': 129, 'gap': 2, 'done': 24}}
+{'steps': 292000, 'wall_s': 4549.7, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.9661641120910645, 'outcomes': {'tumble': 10, 'timeout': 5, 'hold': 17, 'goal': 145, 'gap': 2, 'done': 21}}
+{'steps': 296000, 'wall_s': 4605.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -5.048456192016602, 'outcomes': {'tumble': 12, 'hold': 13, 'timeout': 4, 'goal': 154, 'gap': 1, 'done': 16}}
+{'steps': 300000, 'wall_s': 4660.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.99792194366455, 'outcomes': {'tumble': 16, 'hold': 22, 'timeout': 1, 'goal': 137, 'gap': 4, 'done': 20}}
+{'steps': 304000, 'wall_s': 4715.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.722836971282959, 'outcomes': {'tumble': 10, 'hold': 16, 'timeout': 3, 'goal': 142, 'gap': 3, 'done': 26}}
+{'steps': 308000, 'wall_s': 4772.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.007634162902832, 'outcomes': {'tumble': 11, 'timeout': 3, 'hold': 27, 'goal': 138, 'done': 21}}
+{'steps': 312000, 'wall_s': 4827.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.456148147583008, 'outcomes': {'tumble': 19, 'hold': 23, 'timeout': 2, 'goal': 129, 'gap': 3, 'done': 24}}
+{'steps': 316000, 'wall_s': 4883.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.83194637298584, 'outcomes': {'tumble': 7, 'timeout': 5, 'hold': 25, 'goal': 141, 'gap': 2, 'done': 20}}
+{'steps': 320000, 'wall_s': 4939.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -6.581413745880127, 'outcomes': {'tumble': 13, 'hold': 24, 'timeout': 1, 'goal': 149, 'gap': 1, 'done': 12}}
+{'steps': 324000, 'wall_s': 4996.0, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -10.917911529541016, 'outcomes': {'tumble': 11, 'hold': 26, 'timeout': 7, 'goal': 132, 'gap': 3, 'done': 21}}
+{'steps': 328000, 'wall_s': 5052.2, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.31029224395752, 'outcomes': {'tumble': 13, 'hold': 31, 'timeout': 1, 'goal': 130, 'gap': 4, 'done': 21}}
+{'steps': 332000, 'wall_s': 5107.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.548243522644043, 'outcomes': {'tumble': 14, 'hold': 21, 'timeout': 2, 'goal': 135, 'gap': 2, 'done': 26}}
+{'steps': 336000, 'wall_s': 5162.9, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.035694122314453, 'outcomes': {'tumble': 14, 'timeout': 2, 'hold': 22, 'goal': 143, 'gap': 1, 'done': 18}}
+{'steps': 340000, 'wall_s': 5219.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.842049598693848, 'outcomes': {'tumble': 11, 'hold': 35, 'timeout': 1, 'goal': 132, 'gap': 4, 'done': 17}}
+{'steps': 344000, 'wall_s': 5274.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.313350677490234, 'outcomes': {'tumble': 7, 'hold': 28, 'timeout': 5, 'goal': 130, 'gap': 2, 'done': 28}}
+{'steps': 348000, 'wall_s': 5329.9, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -6.504475116729736, 'outcomes': {'tumble': 9, 'timeout': 3, 'hold': 16, 'goal': 151, 'gap': 5, 'done': 16}}
+{'steps': 352000, 'wall_s': 5386.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.510257720947266, 'outcomes': {'tumble': 17, 'hold': 30, 'timeout': 3, 'goal': 133, 'gap': 2, 'done': 15}}
+{'steps': 356000, 'wall_s': 5440.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.301656723022461, 'outcomes': {'tumble': 16, 'timeout': 1, 'hold': 34, 'goal': 132, 'gap': 2, 'done': 15}}
+{'steps': 360000, 'wall_s': 5495.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.702737808227539, 'outcomes': {'tumble': 12, 'hold': 21, 'timeout': 4, 'goal': 143, 'done': 20}}
+{'steps': 364000, 'wall_s': 5551.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -10.082544326782227, 'outcomes': {'tumble': 16, 'hold': 36, 'timeout': 2, 'goal': 119, 'gap': 3, 'done': 24}}
+{'steps': 368000, 'wall_s': 5608.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -10.080076217651367, 'outcomes': {'tumble': 8, 'hold': 32, 'timeout': 3, 'goal': 134, 'gap': 6, 'done': 17}}
+{'steps': 372000, 'wall_s': 5664.5, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -7.912125110626221, 'outcomes': {'tumble': 7, 'timeout': 3, 'hold': 21, 'goal': 145, 'gap': 4, 'done': 20}}
+{'steps': 376000, 'wall_s': 5720.4, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -8.035264015197754, 'outcomes': {'tumble': 13, 'timeout': 4, 'hold': 23, 'goal': 138, 'gap': 2, 'done': 20}}
+{'steps': 380000, 'wall_s': 5776.6, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.840426445007324, 'outcomes': {'tumble': 13, 'timeout': 5, 'hold': 31, 'goal': 125, 'gap': 7, 'done': 19}}
+{'steps': 384000, 'wall_s': 5831.9, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -6.924466609954834, 'outcomes': {'tumble': 7, 'timeout': 1, 'hold': 29, 'goal': 141, 'done': 22}}
+{'steps': 388000, 'wall_s': 5886.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.830692291259766, 'outcomes': {'tumble': 16, 'timeout': 5, 'hold': 23, 'goal': 128, 'gap': 2, 'done': 26}}
+{'steps': 392000, 'wall_s': 5943.3, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -5.765417575836182, 'outcomes': {'tumble': 11, 'hold': 26, 'goal': 146, 'gap': 2, 'done': 15}}
+{'steps': 396000, 'wall_s': 5998.8, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.720649719238281, 'outcomes': {'tumble': 7, 'hold': 24, 'timeout': 2, 'goal': 145, 'gap': 4, 'done': 18}}
+{'steps': 400000, 'wall_s': 6055.1, 'scale': 1.0, 'levels': ['N0', 'N0v', 'N1', 'N2', 'N3'], 'ep_return': -9.899795532226562, 'outcomes': {'tumble': 15, 'timeout': 2, 'hold': 33, 'goal': 127, 'gap': 2, 'done': 21}}
+trained 400000 steps in 6055 s
+exported rl/runs/exp1/policy.npz; numpy vs SB3 max action difference 6.71e-08

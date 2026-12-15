@@ -3,6 +3,33 @@
 ## [Unreleased]
 
 ### Added
+- **The classical hop cycle is ROS-free** (`JumpLib/hop_controller.py`; docs/RL_hopping.md, S2).
+  `ElevationMap`, `HopController` (the apex decision: touchdown march, waypoint decision, takeoff
+  solve, guards) and `HopCycle` (the jumping branch of `RPYT_commands`: phase detector, push,
+  warm-up, the apex's zero-thrust tick, yaw gate) moved out of hopcopter.py, which now calls them.
+  hopcopter's outputs are unchanged: `test_hop_controller_replay.py` drives the pre-refactor
+  methods (kept verbatim in `test/reference_apex_decision.py`) and the new ones on the same
+  randomized apexes over hand-made and LiDAR maps and compares them to 1e-9 (no difference over
+  ~43k decisions). Not yet checked with a Gazebo run.
+- **hopsim** (`rl/hopsim/`): the Gazebo robot in MuJoCo, with the SITL firmware's attitude path,
+  CrazySim's motors and the scenario maps, running the classical controller unchanged. Calibrated
+  against Gazebo with `calibrate_hops.py` on its own per-tick CSV: g′ 9.568 (Gazebo 9.552), η 0.768
+  (0.770) with the leg stop's damping ratio 0.5, push specific force 7.75 m/s² (7.63), landing
+  miss by hop length within 1 cm of Gazebo's medians.
+- **The RL apex residual** (docs/RL_hopping.md; `JumpLib/rl_policy.py`, `rl/`): a policy that adds
+  a bounded change of the landing attitude and target apex to each classical hop, behind a shield
+  that clamps the landing tilt, keeps the clearance re-check's apex and checks the changed hop's
+  landing with the inverted stance model and `HopModel.forward`. Trained with SAC in hopsim across
+  odometry noise levels; experiment 1 (`experiment_results/experiment_1/report.md`) compares it
+  with the classical controller.
+  - At N1 it fails 0.144 against C2's 0.237.
+  - At N0 it fails 0.57 on the stairs, against C1's 0.07.
+  - So the policy is not ready for `controller_mode: rl` in Gazebo.
+- **hopcopter parameters** (defaults unchanged): `controller_mode` (`classical` | `rl`),
+  `rl_policy_path`, `velocity_source` (`diff` | `odom`: the phase detector and the push use the
+  odometry's twist instead of differentiating the pose; the `hardware` branch's name) and
+  `topics.odom` (the state topic, `/cf_0/odom`). The apex CSV gains `rl_a_along`, `rl_a_across`,
+  `rl_a_apex`, `rl_shield`.
 - **The planner cuts a plan instead of deleting it** (docs/replan_cut_plan.md; fix A of the
   stairs replan loop, docs/lidar_cell_memory_plan.md). On the stairs every plan was deleted
   0.3–1.7 s after it went out: a cell beside a riser read wrong when planned and was corrected a
@@ -651,6 +678,14 @@
   the Python reference. `validate_params` still passes (first-hop tan floor 0.833 < ceiling 1.0).
 
 ### Fixed
+- **Two latent crashes in the apex decision**, found while extracting it (either would raise in
+  hopcopter's control timer and stop the robot's control):
+  - `HopModel.solve` raised AttributeError when even the flattest leg launch could not reach the
+    target's ground (`forward` returned None); it now returns a pump (hop in place). Test
+    `test_solve_target_above_the_flattest_apex_pumps`.
+  - `limit_tilt` raised TypeError after an in-place solve with no takeoff (an apex detected near
+    the ground, with almost no speed); `HopController.solve_hop` now commands a level landing
+    ('stall').
 - **A perception node left over from an earlier launch duplicated the sensor streams**
   (docs/lidar_map_quality_plan.md, Fix 1). On 2026-11-10 `gz_truth_tf` and `lidar_sim_adapter`
   from an 18:48 launch kept running, so FAST-LIO got every scan and IMU sample twice, out of

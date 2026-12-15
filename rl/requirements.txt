@@ -1,0 +1,12 @@
+# hopsim and RL training (docs/RL_hopping.md). An isolated venv: ROS's PYTHONPATH breaks numpy 2,
+# so run with `PYTHONPATH= .venv/bin/python ...`. torch from the CPU index:
+#   python3 -m venv .venv && .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1
+#   .venv/bin/pip install -r rl/requirements.txt
+mujoco==3.17.0
+gymnasium==1.4.0
+stable_baselines3==2.9.2
+numpy==2.2.6
+scipy==1.15.3
+pandas==2.3.3
+matplotlib==3.10.9
+pytest==9.2.0

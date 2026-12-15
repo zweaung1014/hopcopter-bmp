@@ -1,0 +1,81 @@
+{
+ "landing_tilt_max_deg": 12.0,
+ "apex_margin": 0.1,
+ "level": "N1",
+ "courses": [
+  "flat_out",
+  "zigzag",
+  "low_wall_out",
+  "stairs",
+  "lilypads"
+ ],
+ "seeds": [
+  10000,
+  10012
+ ],
+ "grid": [
+  {
+   "landing_tilt_max_deg": 12.0,
+   "apex_margin": 0.0,
+   "success": 0.6333333333333333,
+   "land_p50": 0.2139184353624476,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 12.0,
+   "apex_margin": 0.05,
+   "success": 0.6333333333333333,
+   "land_p50": 0.20795935569065882,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 12.0,
+   "apex_margin": 0.1,
+   "success": 0.65,
+   "land_p50": 0.20765999844972055,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 16.0,
+   "apex_margin": 0.0,
+   "success": 0.6166666666666667,
+   "land_p50": 0.23085304414266952,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 16.0,
+   "apex_margin": 0.05,
+   "success": 0.65,
+   "land_p50": 0.22558348837593636,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 16.0,
+   "apex_margin": 0.1,
+   "success": 0.65,
+   "land_p50": 0.2113089371703736,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 20.0,
+   "apex_margin": 0.0,
+   "success": 0.65,
+   "land_p50": 0.24010401492943637,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 20.0,
+   "apex_margin": 0.05,
+   "success": 0.65,
+   "land_p50": 0.23584680177326656,
+   "n": 60
+  },
+  {
+   "landing_tilt_max_deg": 20.0,
+   "apex_margin": 0.1,
+   "success": 0.65,
+   "land_p50": 0.21186888112765884,
+   "n": 60
+  }
+ ]
+}

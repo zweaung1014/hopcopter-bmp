@@ -52,6 +52,8 @@ under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code 
 | `ros2_ws/src/tutorial_interfaces/`, `pc2tocustom/` | Livox custom point messages (legacy path, not in the live pipeline) |
 | `crazyflie-firmware/tools/crazyflie-simulation/simulator_files/gazebo/` | SITL launch scripts, world, and the robot model **jinja template** |
 | `hopcopter-ballistic-planning/` | Reference-only standalone Python 2.5D ballistic planner (the port source) |
+| `rl/` | hopsim (the robot in MuJoCo), odometry noise, the RL env, SAC training and evaluation (docs/RL_hopping.md, `rl/README.md`); runs in the repo `.venv` with `PYTHONPATH=` |
+| `experiment_results/` | Experiment reports (experiment 1: RL residual against the classical controller, in hopsim) |
 
 ## Build and run
 
@@ -80,12 +82,17 @@ until **Play** is pressed in the Gazebo GUI. A goal then goes in either by publi
 
 There is **no test suite for the simulation**. The `test/` directories in the Python packages
 contain the stock ament flake8/pep257/copyright linters, plus hopping_robot's
-`test_waypoint_tracker.py`, `test_push_controller.py`, `test_takeoff_solver.py`, `test_touchdown.py` and `test_heading.py`. Run them with
-`cd ros2_ws/src/hopping_robot && /usr/bin/python3 -B -m pytest -p no:cacheprovider test/test_waypoint_tracker.py test/test_push_controller.py test/test_takeoff_solver.py test/test_touchdown.py test/test_heading.py`.
+`test_waypoint_tracker.py`, `test_push_controller.py`, `test_takeoff_solver.py`, `test_touchdown.py`, `test_heading.py`,
+`test_hop_controller_replay.py` and `test_rl_policy.py`. Run them with
+`cd ros2_ws/src/hopping_robot && /usr/bin/python3 -B -m pytest -p no:cacheprovider test/test_waypoint_tracker.py test/test_push_controller.py test/test_takeoff_solver.py test/test_touchdown.py test/test_heading.py test/test_hop_controller_replay.py test/test_rl_policy.py`.
+The replay test compares `JumpLib/hop_controller.py` against the pre-refactor apex code
+(`test/reference_apex_decision.py`, kept verbatim) to 1e-9; keep them in step if you change the
+apex decision on purpose (update the reference in the same change).
 They cover waypoint decisions, the braking tilt guard, the push cutoff, and the takeoff solve
 (each solved hop lands on its target, also under an independent step integration; the guards; the
 clearance re-check, also on a LiDAR map's composed field and with its edge allowance), and the
-heading helpers (docs/yawfix_report.md), 179 tests in all. The planner has two
+heading helpers (docs/yawfix_report.md), the hop-controller refactor's parity and the RL residual's
+observation and shield, 199 tests in all. The planner has two
 offline executables (no ROS graph): `ros2 run ballistic_motion_planner ballistic_parity_test`
 (the reference search against the Python port; its output must stay byte-identical) and
 `ballistic_plan_check` (the momentum-aware search on 15 cases: landing tilts, the expected plans,
@@ -159,7 +166,11 @@ with the same layout as the reference `main.py`, plus a side view of each hop (a
 terrain and clearance from the planner's own `arc_samples`). Turn this off with `output.render_png:=false`.
 
 **2. `hopcopter`** (`hopping_robot/hopping_robot/hopcopter.py`) follows the path one waypoint
-per hop. It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
+per hop. The apex decision and the hop cycle live ROS-free in `JumpLib/hop_controller.py`
+(`HopController`, `HopCycle`), which hopcopter calls and hopsim runs unchanged. Parameters added
+for the RL work keep today's behavior by default: `controller_mode` (`classical` | `rl`, with
+`rl_policy_path` to a `policy.npz`: the residual of `JumpLib/rl_policy.py`), `velocity_source`
+(`diff` | `odom`) and `topics.odom`. It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
 pure Python, unit-tested in `test/test_waypoint_tracker.py`). At each steering apex (3 → 1), at
 most once per real touchdown, the tracker decides from the predicted **foot** landing point P
 (LSE's CoM prediction minus the leg along the planned landing attitude) where the next hop aims:

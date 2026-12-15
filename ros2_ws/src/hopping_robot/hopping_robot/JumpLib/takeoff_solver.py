@@ -251,7 +251,12 @@ class HopModel:
             alpha_new = self._steep_root(v_leg, X, hc, h_end, g_fall, hint)
             if alpha_new is None:
                 # Flatter launches turn the arrival further, and the leg keeps more energy then
-                v_leg = max(v_leg, self.forward(p, v_in, unit(psi_new, self.alpha_min), h, dz, z_next).v_leg)
+                f_flat = self.forward(p, v_in, unit(psi_new, self.alpha_min), h, dz, z_next)
+                if f_flat is None:
+                    # The flattest launch's apex is below the target's ground: hop in place (it
+                    # raised AttributeError here, which would stop hopcopter's control timer)
+                    return self._pump(None, None)
+                v_leg = max(v_leg, f_flat.v_leg)
                 alpha_new = self._steep_root(v_leg, X, hc, h_end, g_fall)
             if alpha_new is None:
                 t = self._range(v_leg, self.alpha_min, hc, h_end, g_fall) / (v_leg * math.cos(self.alpha_min))

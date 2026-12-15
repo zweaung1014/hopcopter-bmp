@@ -319,3 +319,12 @@ def test_clearance_apex_lets_a_robot_hop_away_from_a_pole():
                           start_exempt=exempt) == -math.inf
     assert clearance_apex(field, origin, res, p, over, 0.0, 0.0, 0.2, terrain=grid,
                           start_exempt=exempt) == math.inf
+
+
+def test_solve_target_above_the_flattest_apex_pumps():
+    """A target whose ground the flattest launch cannot reach (forward() returns None at alpha_min)
+    hops in place; it used to raise AttributeError (found by test_hop_controller_replay.py)."""
+    m = HopModel()
+    v_in = np.array([0.8, 0.0, -2.0])
+    f = m.solve(np.zeros(2), v_in, np.array([2.0, 0.0]), 0.3, dz=1.2)
+    assert f.mode == 'pump'

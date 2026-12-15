@@ -1,7 +1,38 @@
 # Plan: a reinforcement-learning hop controller, compared with the classical one under noisy odometry
 
-Written 2026-12-11 on branch `rl-hopping` (identical to `main` at `b0476e2e`). No code has changed
-yet. The decisions in "Decisions for you" are taken as recommended unless you change them.
+Written 2026-12-11 on branch `rl-hopping` (identical to `main` at `b0476e2e`). Revised 2026-12-12
+after a review, and implemented in hopsim as **experiment 1**
+(`experiment_results/experiment_1/report.md`). The decisions in "Decisions for you" are taken as
+recommended unless you change them.
+
+**Result (experiment 1, hopsim):**
+
+- **N1:** R1 fails less than the noise-tuned classical C2: 0.144 against 0.237.
+- **N2:** R1 also fails less: 0.225 against 0.300. Landing p95 is 0.63× C2's at N1.
+- **N0:** R1 regresses on the stairs. It fails 0.57 there, against 0.07 for C1, and its landing
+  p95 is 10 cm worse.
+
+So the pre-registered criterion fails on N2 landing p95 and on the N0 landing check. The next step
+is a tread-aware shield or a residual gated by the estimator's uncertainty, before Gazebo.
+
+### Review fixes (2026-12-12)
+
+| # | Issue in the first version | Fix (section) |
+|---|---|---|
+| 1 | The reward credited each action with the wrong landing: the action at apex k sets touchdown k's attitude, which launches hop k+1, so it decides touchdown k+1, not k | Score touchdown k+1, predicted from truth at apex k+1 (§3) |
+| 2 | The shield reused `limit_tilt`, which guards the takeoff direction, not a changed landing axis, and never checked where the changed hop lands | Clamp the landing axis' tilt directly; invert the stance model and re-run `HopModel.forward`, clearance and landability on the policy's hop (§3) |
+| 3 | C2 was in the comparison but never built, tuned or run | A tuning stage (grid at N1, separate seeds) and C2 in the Gazebo matrix (§8, §9) |
+| 4 | "Non-overlapping Wilson intervals" needs a ~70% reduction at n = 200; pooling unstated; "10% worse" at N0 is undefined near 0% | Paired bootstrap on the difference, pooled over scenarios, absolute margin at N0 (§8) |
+| 5 | A replay test from `apex_decisions_*.csv` cannot reach 1e-9: the CSV is 4-decimal and lacks the map, tracker and orientation | An in-process golden test against the pre-refactor code (§4) |
+| 6 | `velocity_source` values and the odom parameter did not match the `hardware` branch | `'diff'`/`'odom'` and `topics.odom` (§7) |
+| 7 | The raw path's velocity was undefined | Differentiated 10 Hz poses, as hopcopter would on FAST-LIO (§5) |
+| 8 | `nstep=10` per control tick skips the firmware's 500 Hz loop | Motors every 1 ms, firmware every 2 ms (§4) |
+| — | Minor: push accel gate (SDF 7.98, Gazebo 7.59–7.63); k2 omitted 2.70; the 40-hop limit is a truncation, not a deterrent; reach bonuses' stacking; no missed-apex rule; SB3 needs a custom policy for the asymmetric critic; no Gazebo batch runner; observation size | In place below |
+
+Two latent crashes in the classical code were found while extracting it (§4): an AttributeError in
+`HopModel.solve` when the flattest launch's apex is below the target ground, and a TypeError in
+`limit_tilt` after an in-place solve with no takeoff (a near-ground false apex). Either would stop
+hopcopter's control timer. Both are fixed, with tests.
 
 ## Summary
 
@@ -110,12 +141,19 @@ turns that into thrust ticks). L-C sets the same commands per tick.
 **Step.** One step per steering apex (3 → 1, after warm-up), from that apex to the next one.
 
 **Episode.**
-- Length: a path of 3–10 waypoints, or 40 hops at most.
+- Length: a path of 3–10 waypoints, or 40 steered hops at most. The limit is a **truncation**
+  (bootstrapped, `TimeLimit.truncated`), not a terminal penalty, so it does not deter stalling by
+  itself; the reward must (below).
 - Ends early on:
   - a tumble (tilt over 60°, or body or propeller contact);
-  - a foot off the map or in a gap;
+  - a foot in a gap (on ground 0.3 m below both the takeoff and the aimed waypoint);
   - a `hold`.
-- Succeeds when the robot reaches the goal and makes 2 in-place hops within 0.15 m of it.
+- Succeeds when the robot reaches the goal and makes 2 consecutive in-place hops within 0.25 m of
+  it (0.15 m in the first version: at N2 the classical controller's in-place hops at the goal
+  scatter 0.3–0.5 m, so 0.15 m measured the noise rather than arrival).
+- **Missed apex.** A hop whose apex the phase detector misses (3 → 2) has no decision; the env step
+  simply continues to the next steering apex, and that step's reward includes the missed hop's
+  touchdown. The tracker's own one-decision-per-touchdown rule is unchanged.
 
 **Observation.** Everything comes from the noisy estimator, never from truth. It is expressed in
 the hop frame (x toward the target waypoint, z up), so the policy does not depend on position or
@@ -130,14 +168,27 @@ heading.
 | Last hop | landing error against its waypoint (as measured); apex error against its target; the last action |
 | Terrain (curriculum step 5) | 16 heights along the line from P to the target, minus the takeoff ground |
 
-Size: about 60 numbers, normalized by running statistics frozen after training.
+Size: about 70 numbers, 86 with the terrain features, normalized by running statistics frozen
+after training.
+
+*As implemented in experiment 1* (`JumpLib/rl_policy.py`, `observe`): 58 numbers with fixed
+scales instead of running statistics: velocity, height and fall time; the target, its climb and
+planned apex, and the lookahead waypoint; v_in; the classical landing axis, apex, `tilt_needed`,
+redirection, solve and decision modes, retries and clearance raise; the body tilt; the last
+landing's and apex's errors and the last push time; and a 4 × 4 terrain patch around the target.
+The climb history (8 samples) is left for a later experiment.
 
 **Asymmetric critic.** The critic also gets privileged truth that the actor never sees:
 - the true state and the noise realization;
 - the true touchdown;
 - the randomized physics parameters.
 
-This is the standard way to learn a policy that acts well on noisy observations.
+This is the standard way to learn a policy that acts well on noisy observations. In
+Stable-Baselines3 one `features_extractor_class` builds both the actor's and the critic's
+extractors, so it cannot slice the observation differently for each. `rl/train.py` subclasses
+`SACPolicy` and overrides `make_actor` to give the actor an extractor that keeps the first 58
+numbers; the critic sees all 78 (the 58, estimate errors in position and velocity, 8 physics
+parameters, the noise level one-hot and episode progress).
 
 **Action** (in [−1, 1], scaled):
 
@@ -147,15 +198,55 @@ This is the standard way to learn a policy that acts well on noisy observations.
 | landing axis, across the hop | Δ ±6° | ±20° |
 | target apex | Δ ±0.25 m | 0.5–1.5 m |
 
-**Shield.** The action passes through the same guards the classical solve uses, so the policy
-cannot command what the classical controller would refuse:
-- `limit_tilt` at 20°;
-- the apex is clamped to `[clearance_apex + apex_clear_margin, pump_apex_max]`;
-- a hop the shield changes is flagged in the log.
+**Shield.** The first version passed the action through `limit_tilt`, but `limit_tilt` rotates a
+*takeoff direction* until the landing tilt it needs fits; it cannot guard a landing axis the policy
+changed, and nothing checked where the changed hop would land. The shield (`apply_residual`) now:
+1. clamps the landing axis' tilt to `landing_tilt_max` (20°) directly, keeping its azimuth;
+2. clamps the apex to `[0.4 m, pump_apex_max]`, and for a hop to a waypoint raises it to the
+   clearance re-check's least apex on the cached map (+ `apex_clear_margin`);
+3. inverts the stance model to find the takeoff the changed axis launches
+   (z_land = slerp(a, d_out, 1/k2), so d_out lies k2 times as far along the same great circle),
+   re-runs `HopModel.forward`, and requires the predicted landing on finite, seen ground no more
+   than 0.3 m below both the takeoff's and the target's, and within 0.5 m of the target;
+4. if that fails, halves the residual (up to three times), then falls back to the classical hop.
+
+A hop the shield changes is flagged in the log (`rl_shield`).
 
 **Reward per hop.** It is computed from truth: hopsim always has it, and Gazebo logs `/cf_0/odom`.
 Terms are listed with their initial weights; each one is logged on its own so the weights can be
 tuned.
+
+**Credit (fix 1).** The action at apex k sets the landing attitude of touchdown k (which, through
+the stance, launches the next hop) and the target apex of the climb after it. So it decides where
+touchdown **k+1** lands, which happens after apex k+1, outside the step k → k+1. The landing term
+of step k is therefore the landing of touchdown k+1, **predicted from truth at apex k+1** (the
+true CoM's fall at g′ 9.55 and the commanded landing attitude, marched over the true terrain);
+touchdown k's own tilt, rates and attitude error are scored in step k as before. (The alternative,
+lagged transitions that wait for touchdown k+1, is equivalent but needs a delayed replay buffer.)
+
+*As implemented in experiment 1* (`rl/envs/hop_env.py`, `W`), every per-hop term is a cost or a
+bounded bonus:
+
+| Term | Value |
+|---|---|
+| Landing (touchdown k+1 against decision k's aim) | −err/0.3 per metre, floored at −2 |
+| Per hop | −0.05 |
+| Waypoint advanced | +0.5 each (at most 2 per step) |
+| Retry | −0.5 |
+| Touchdown tilt | −0.5 per 10° beyond 20° |
+| Touchdown body rate | −0.2 per 100 °/s beyond 150 °/s |
+| Touchdown attitude error | −0.1 per degree beyond 2° |
+| Action | −0.05‖a‖² |
+| Shield intervention | −0.1 |
+| Terminal | +5 goal; −20 tumble or gap; −10 hold |
+
+The first training run used a positive landing term (exp(−(e/0.15)²) per hop) and the agent
+learned to stall short of the goal: timeouts rose from 14% to 69% of episodes in 24k steps. With
+only costs per hop, a longer episode never pays; the terminal penalties exceed the discounted
+remaining cost (~−6 at γ 0.97), so ending an episode early by crashing does not pay either. The
+table below is the first version's design, kept for reference: its reach bonuses would have
+stacked (+1.3 within 0.15 m), and its progress term needs the path geometry the env does not
+expose.
 
 | Term | Formula | Weight |
 |---|---|---|
@@ -176,7 +267,8 @@ tuned.
 - landings that do not scatter.
 
 Hopping in place gets the same reward with the hold point as its waypoint. Hopping in place to
-avoid risk does not pay, because of the progress term, the 40-hop limit and the goal bonus.
+avoid risk does not pay, because of the per-hop cost and the goal bonus (the 40-hop limit is a
+truncation and does not deter it).
 
 ## 4. The training simulator `hopsim` (S2)
 
@@ -222,9 +314,13 @@ simulates. Every number is from `models/crazyflie/model.sdf.jinja`:
   `_lookahead_axis`, the phase logic in `RPYT_commands`, and the map lookups.
 - S2 moves that glue into a ROS-free `JumpLib/hop_controller.py`, which hopcopter then calls. Its
   outputs must not change, and two checks enforce that:
-  - a replay test: the inputs logged in `apex_decisions_*.csv` must reproduce the logged commands
-    to 1e-9;
-  - an unchanged Gazebo run on low_wall.
+  - a golden test, in-process (fix 5): the pre-refactor methods are kept verbatim in
+    `test/reference_apex_decision.py`, and `test_hop_controller_replay.py` drives both on the same
+    randomized apexes (flat, low_wall, stairs, pads and poles maps, hand-made and LiDAR) and
+    compares every output to 1e-9. A replay of `apex_decisions_*.csv` cannot do this: it is
+    rounded to 4 decimals and lacks the map, the tracker state and the orientation. A sweep over
+    ~43k decisions found no difference;
+  - an unchanged Gazebo run on low_wall (not yet run).
 
   This is the one refactor of existing code this plan makes. Without it, the two copies of the
   classical controller would drift apart.
@@ -237,8 +333,8 @@ so `calibrate_hops.py` reports on both unchanged.
 |---|---|---|
 | g′ of the idle fall, level | 9.55 | ±1% |
 | η in place | 0.767 | ±0.02 |
-| k2 (stance model) | 2.46–2.55 | within the range |
-| push accel at 30000 | 7.55 m/s² | ±5% |
+| k2 (stance model) | 2.46–2.55; 2.70 after a near-vertical arrival | within the range |
+| push accel at 30000 | 7.59–7.63 m/s² from the IMU (the SDF's motor model gives 7.98; spin-up lag costs the rest) | ±5% of the IMU value |
 | push kick | 6.69 m/s² | ±10% |
 | apex − target, pushes cut at the target | ±3 cm in place | same |
 | landing error, hops under 2 m | ≤ ~0.1 m | median within 2 cm of Gazebo's |
@@ -257,9 +353,24 @@ foot damping). Their spread then goes into the domain randomization.
 - IMU noise;
 - the noise model's parameters (§5).
 
-**Throughput target:** ≥ 100 hops/s on 10 cores, using `mj_step` with `nstep=10` per control tick.
-The apex solve (~4–6 `HopModel.solve` calls) dominates. It is measured in S2; if it is too slow,
-the solve is cached or vectorized.
+*As implemented in experiment 1* (`rl/hopsim/sim.py`, `randomize`), narrower: mass ±3%, leg
+stiffness ±5%, motor constant ±3%, motor τ ±15%, attitude gains ±5%, command latency 2–8 ms,
+friction 0.6–1.0, leg-stop damping ratio 0.4–0.6 (η 0.75–0.78); start position ±3 cm, heading
+±5°, drop height ±5 cm. A leg-stop damping ratio below ~0.35 makes the stop rebound and the robot
+tumble in place even at N0, so that range is not a fair perturbation of Gazebo's robot.
+
+**Calibration as measured** (hopsim's classical controller in place, through `calibrate_hops.py`):
+g′ 9.568 (Gazebo 9.552); η 0.768 with the leg stop's damping ratio 0.5 (Gazebo 0.770; 0.745 at
+1.0); push specific force 7.75 m/s² from the IMU (Gazebo 7.63); apex − target median −1.3 cm
+(Gazebo +0.5 cm). Landing miss by hop length on flat and low_wall courses: median 0.079 m for
+1.0–1.5 m hops (Gazebo 0.085) and 0.145 m for 1.5–2.5 m (Gazebo 0.135). Not measured: k2, the push
+kick and the touchdown attitude error (they need hopsim to write the `apex_decisions` format).
+
+**Throughput target:** ≥ 100 hops/s on 10 cores. Not `mj_step` with `nstep=10` per control tick
+(fix 8): the firmware's attitude loop runs at 500 Hz and the motors' lag at 1 ms, so hopsim steps
+the motors every 1 ms and the firmware every 2 ms around single `mj_step`s. Measured: ~15–20 hops/s
+per core with the estimator path, so 20 cores give the target; SB3's lockstep `SubprocVecEnv`
+reaches ~60 hops/s in training, because each batch waits for its slowest env's reset.
 
 An event-level surrogate (`HopModel.forward` as the simulator) would train in minutes, but the
 classical controller is exact in its own model. It would only show the value of noise handling,
@@ -295,6 +406,16 @@ same model runs in hopsim (Python) and in Gazebo (a node). Its components:
 Two state paths are tested: "raw" (10 Hz poses, hopcopter differentiates them, today's code) and
 "ESKF" (200 Hz pose and velocity). Raw is what the classical controller as-is would face; ESKF is
 what hardware will use.
+
+- **Raw** (fix 7): each noisy pose is published when it arrives (after its latency), and the odom
+  twist is the difference of the last two poses over their stamps, rotated into the body frame.
+  FAST-LIO publishes no velocity, so this is the honest stand-in for today's controller on it.
+  Between poses the controller sees the last one (the phase detector's 2-tick difference reads 0).
+- **ESKF**, in hopsim (`rl/hopsim/noise.py`, `EstimatorPath`): a constant-acceleration Kalman
+  filter per axis, driven by the IMU averaged to 200 Hz (with a per-episode bias and scale error)
+  and rotated to the world at the estimated attitude, and corrected by each delayed pose after
+  rolling back to its stamp and replaying the IMU since. Its attitude is the truth within the pose
+  sensor's attitude error. It stands in for the `hardware` branch's C++ ESKF, which is not run.
 
 S0 fits N1 on the Linux machine:
 - the error between the ESKF output and Gazebo truth, from runs with FAST-LIO;
@@ -334,10 +455,15 @@ New parameters, defaults unchanged:
 
 | Parameter | Values | Meaning |
 |---|---|---|
-| `controller_mode` | `classical` (default), `rl_residual`, `rl_full` | which decides the takeoff at the apex |
-| `rl_policy_path` | path to `.npz` | the policy's weights and its observation normalization |
-| `odom_topic` | `/cf_0/odom` (default) | the state the controller uses; truth is still logged from `/cf_0/odom` |
-| `velocity_source` | `differentiated` (default, today) or `odom` | the `hardware` branch's name, so the two merge cleanly |
+| `controller_mode` | `classical` (default), `rl` (the residual; `rl_full` later) | which decides the takeoff at the apex |
+| `rl_policy_path` | path to `.npz` | the policy's weights (experiment 1 uses fixed observation scales, no normalization file) |
+| `topics.odom` | `/cf_0/odom` (default) | the state the controller uses (the `hardware` branch's name); truth is still logged from `/cf_0/odom` |
+| `velocity_source` | `diff` (default, today) or `odom` | the `hardware` branch's names and values (fix 6), so the two merge cleanly |
+
+Implemented 2026-12-12 in hopcopter.py (defaults unchanged). With `velocity_source: odom` the
+phase detector and the push use the odometry's twist (rotated to the world) instead of
+differentiating the pose. The apex CSV gains `rl_a_along`, `rl_a_across`, `rl_a_apex`, `rl_shield`.
+Not done: `truth_*` columns and the `odom_noise` node.
 
 - **New node** `odom_noise` (hopcopter_perception): it publishes `/cf_0/odom_noisy` from
   `/cf_0/odom` at level `N0v`–`N3` with a seed.
@@ -376,8 +502,12 @@ New parameters, defaults unchanged:
 
 **Runs.**
 - hopsim: every controller × noise level N0v–N3 × scenario, 200 episodes each.
-- Gazebo: C0, C1 and R1 at N0, N1, N2 and N-real, on in place, flat and low_wall, 5 runs each:
-  4 × 3 × 3 × 5 = 180 runs of ~5 min, scripted headless.
+- Gazebo: C0, C1, C2 and R1 (fix 3: C2 is the baseline the criterion names, so it must run there
+  too) at N0, N1, N2 and N-real, on in place, flat and low_wall, 5 runs each:
+  4 × 4 × 3 × 5 = 240 runs of ~5 min. This needs a batch runner that does not exist yet: Gazebo
+  headless (`-s`) with the world started unpaused, the cflib server, the bridges, the map, planner
+  and hopcopter launched per run, the goal published once the robot hops, and everything stopped
+  after success, failure or a timeout.
 
 **Metrics.** Stability comes first; all are computed from truth.
 - **Success:** the goal reached with no tumble and no hold. Also the tumble rate, and retries and
@@ -395,9 +525,21 @@ of that degradation is what "more stable under noisy odometry" means.
 **Pre-registered success criterion**, fixed before the test runs:
 
 RL is more stable if, at N1 and N2, against C2:
-1. its tumble + hold rate is at least 20% lower, with non-overlapping 95% Wilson intervals;
-2. its landing p95 is at least 20% lower (bootstrap 95% CI);
-3. at N0 it is no more than 10% worse than C2 on either.
+1. its failure rate (tumble + gap + hold) is lower, with the paired 95% bootstrap CI of the
+   difference (C2 − R1) above zero and the point estimate at least 20% of C2's rate;
+2. its landing p95 is at least 20% lower, with the 95% bootstrap CI of the ratio below 1;
+3. at N0 it is no worse than C2 by more than an absolute margin: 2 percentage points of failure
+   rate and 2 cm of landing p95.
+
+(Fix 4. Non-overlapping Wilson intervals are a much stricter test than intended: at n = 200 and a
+10% failure rate they need RL at ≤ 3%, a 70% reduction. "10% worse" at N0 is undefined when both
+rates are near 0.)
+
+**Pooling.** Each noise level is tested on its own, pooled over the scenarios, with episodes
+resampled within each (scenario, seed) pair: both controllers run the same seed (the same physics
+draw, start jitter and noise realization), so the bootstrap resamples the seeds and keeps the
+pairs. Two levels × two criteria are four tests; each must pass at its own 95%, which keeps the
+family's chance of a false "pass" below 5%.
 
 hopsim decides the claim; Gazebo must agree in direction (it has too few runs for the margins).
 
@@ -440,7 +582,12 @@ Done when: R1 at N0 matches C1 within 10%, and R1 at N1 beats C1 on the validati
 
 **S4: hopsim evaluation and ablations.** The full matrix of §8 and the ablations of §6.
 
-**S5: Gazebo.** Integrate the policy (§7) and run the Gazebo matrix. Report the sim-to-sim gap:
+**S4b: tune C2** (fix 3). A grid over the landing tilt cap (12°, 16°, 20°) × an apex margin added
+to every waypoint (0, 0.05, 0.10 m) at N1, on flat, zigzag, low_wall, stairs and lilypads, 12
+tuning seeds each (separate from the evaluation's seeds). Pick the highest success, then the
+lowest median landing error. `rl/tune_c2.py` writes `rl/c2_tuning.json`.
+
+**S5: Gazebo.** Integrate the policy (§7), write the batch runner (§8), and run the Gazebo matrix. Report the sim-to-sim gap:
 each controller's metric in Gazebo against hopsim. If R1 loses in Gazebo what it gained in hopsim:
 1. widen the randomization along the parameters where hopsim and Gazebo differ most;
 2. optionally fine-tune a few thousand hops in Gazebo, with the residual bounds halved.

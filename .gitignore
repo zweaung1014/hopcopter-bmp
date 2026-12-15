@@ -39,3 +39,7 @@ env/
 .env
 *.env
 !.env.example
+
+# RL training outputs (tracked code lives on the rl-hopping branch)
+rl/runs/
+rl/**/__pycache__/

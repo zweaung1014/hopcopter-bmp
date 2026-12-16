@@ -36,9 +36,13 @@ been **removed** — do not reintroduce it.
 ## Repository layout
 
 Everything is one flat git repo — there are **no submodules**. `crazyflie-firmware/`,
-`crazyflie-lib-python/`, `crazyflie-clients-python/`, and `ros2_ws/src/crazyswarm2/` are
-vendored upstream trees, checked in and locally modified (notably the Gazebo model and world
-under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code is:
+`crazyflie-lib-python/`, `crazyflie-clients-python/`, `ros2_ws/src/crazyswarm2/` and
+`ros2_ws/src/ros2-vicon-receiver/` are vendored upstream trees, checked in and locally modified
+(notably the Gazebo model and world under `crazyflie-firmware/tools/crazyflie-simulation/`;
+crazyswarm2's `crazyflie_py` and cflib server carry `cmdVel`/`send_extPose` and the `ext_pose`
+topic from `lsongcityu/crazyswarm2`, branch `hopcopter/onboard`; the receiver is
+`lsongcityu/ros2-vicon-receiver`, its `vicon_client` built only where the Vicon SDK is installed).
+The project's own code is:
 
 | Path | What it is |
 |---|---|
@@ -46,7 +50,7 @@ under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code 
 | `ros2_ws/src/hopcopter_msgs/` | `HopPlan` / `PlannedHop` messages: each planned hop's takeoff |
 | `ros2_ws/src/elevation_map_publisher/` | C++ publisher of the known 2.5D `/elevation_map` (`elevation_map_publisher_node`); the scenarios' maps in a header (`scenarios.hpp`) |
 | `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check` |
-| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib` |
+| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`), the simulated Vicon (`vicon_sim`) + `JumpLib`/`RisLib` |
 | `ros2_ws/src/nlp_goal_interface/` | Python Claude-powered goal parser (`nlp_goal_node`) |
 | `ros2_ws/src/tf_transform_broadcast/` | Python TF broadcaster |
 | `ros2_ws/src/tutorial_interfaces/`, `pc2tocustom/` | Livox custom point messages (legacy path, not in the live pipeline) |
@@ -67,11 +71,12 @@ Python packages (`hopping_robot`, `nlp_goal_interface`, `tf_transform_broadcast`
 `ament_python`; changes still need a `colcon build` + re-source because the nodes run from
 `install/`.
 
-Running the simulation takes **seven terminals**, each sourced as above; `README.md` has the
+Running the simulation takes **eight terminals**, each sourced as above; `README.md` has the
 exact commands in order (Gazebo SITL → cflib server → IMU/odom `ros_gz_bridge` →
-`elevation_map_publisher` → `ballistic_planner_node` → `hopcopter`). With the LiDAR map it takes
-five: Gazebo with `-H`, the cflib server, `ros2 launch hopcopter_perception lidar_mapping.launch.py
-scenario:=<world>` (in place of the bridges and the map publisher), the planner and hopcopter.
+`elevation_map_publisher` → `ballistic_planner_node` → `vicon_sim` → `hopcopter`). With the LiDAR
+map it takes six: Gazebo with `-H`, the cflib server, `ros2 launch hopcopter_perception
+lidar_mapping.launch.py scenario:=<world>` (in place of the bridges and the map publisher), the
+planner, `vicon_sim` and hopcopter.
 FAST-LIO and the Livox driver are overlays outside the repo: source `/opt/ros/humble` →
 `~/ws_livox/install` → `~/fastlio_ws/install` → `ros2_ws/install` (FAST_LIO_ROS2 at `18418bc`).
 Nothing starts moving
@@ -159,7 +164,28 @@ with the same layout as the reference `main.py`, plus a side view of each hop (a
 terrain and clearance from the planner's own `arc_samples`). Turn this off with `output.render_png:=false`.
 
 **2. `hopcopter`** (`hopping_robot/hopping_robot/hopcopter.py`) follows the path one waypoint
-per hop. It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
+per hop. It is built on the framework of a labmate's `hopcopter_vicon_ros.py`
+(`lsongcityu/crazyflie_hopcopter`), which runs the real robot on Vicon:
+- **A Crazyswarm script.** `main()` starts `Crazyswarm()`, which waits for the cflib server, and
+  runs a 100 Hz loop with `timeHelper.sleepForRate`. The loop spins crazyflie_py's node between
+  ticks. That node carries every subscription, publisher and parameter, and is renamed
+  `hopcopter` through `__node:=` in `sys.argv`, so `ros2 param set /hopcopter ...` still works.
+- **The pose from Vicon.** It comes as `vicon_receiver/msg/Position` (mm, quaternion, stamp) on
+  `vicon_topic` (`/vicon/lidar_hopper/lidar_hopper`), with a queue of 1. In the simulation,
+  `vicon_sim` publishes it from `/cf_0/odom`, stamped with sim time.
+- **The velocity.** It is the Vicon position differentiated on the Vicon stamps every tick
+  (`Differentiator`, 2 steps), and is world frame. It drives the jumping-state tracker, the push
+  cutoff and the apex prediction. The Gazebo odom twist is no longer used.
+- **Commands and ext pose.** Commands go out with `cf.cmdVel`, with pitch negated because this
+  tree's server negates it again. Every 10 ticks `cf.send_extPose` sends the firmware the Vicon
+  attitude, with the Vicon position. `extpose_zero_position:=true` sends (0, 0, 0) instead, as
+  the labmate's script does; in SITL that pulls the Kalman position to the origin.
+- **CSV columns.** The per-tick and apex CSVs keep their column names for `calibrate_hops.py`:
+  - `odom_stamp` and `pos_*` are the Vicon stamp and position;
+  - `odom_v*` is the controller's velocity;
+  - `diff_v*` is the difference of consecutive Vicon frames.
+
+It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
 pure Python, unit-tested in `test/test_waypoint_tracker.py`). At each steering apex (3 → 1), at
 most once per real touchdown, the tracker decides from the predicted **foot** landing point P
 (LSE's CoM prediction minus the leg along the planned landing attitude) where the next hop aims:
@@ -181,7 +207,7 @@ unit-tested in `test/test_push_controller.py`) arms one push per real stance (IM
 10 ms, climbing faster than 1 m/s, never in flight) at PWM 30000 (0.81 g, below hover). It cuts the
 push as soon as the coast will reach the target:
 `(z − z_lo) + v²/(2g′) + v·(a_T/g′)·t_lead ≥ H`, where z_lo is the liftoff CoM height
-(`leg_length`), v the differentiated-pose vertical speed, g′ 9.55, and t_lead 0.026 s (thrust
+(`leg_length`), v the vertical speed (the Vicon velocity), g′ 9.55, and t_lead 0.026 s (thrust
 still arriving after the cut, plus half a tick). A push is capped at 0.4 s. In place it lands
 within ±3 cm of the target. `JumpingHeightController` is no longer used. The push target is the
 apex above the ground the hop takes off from (the cached elevation map).
@@ -206,14 +232,14 @@ Guards on the solved takeoff:
   tilt toward continuing the arrival.
 
 `LinearJumpingController.jumping_planning` (and its `velocity_gain` 0.85) is no longer used.
-Control runs on a 100 Hz timer (`RPYT_commands`) around `JumpingStateTrackerOnboard`
+Control runs in the 100 Hz Crazyswarm loop (`RPYT_commands`) around `JumpingStateTrackerOnboard`
 (`JumpLib/jumping_tools.py`), whose `jumping_state` is the clock for the whole system:
 
 - **1 — falling/ballistic:** idle thrust, attitude held at the landing attitude the solve commands.
 - **2 — stance:** foot down, inverted-pendulum swing, unpowered.
 - **3 — climbing:** powered thrust; a new hop begins here.
 
-After the apex (3 → 1) it predicts the touchdown: the odom twist rotated to world frame, the fall at
+After the apex (3 → 1) it predicts the touchdown: the Vicon velocity (world frame), the fall at
 the landing tilt's g′ marched over the cached map (`JumpLib/touchdown.py`, every 0.05 m or 0.1 s, also checking each surface it passes the far rim of) to
 where the foot first meets the ground, so a pad between the apex and a gap's floor is not missed. It then decides the waypoint,
 solves the takeoff, and commands the landing attitude as roll/pitch. Each decision is a row in
@@ -289,7 +315,11 @@ and controller work in the world frame) but is kept for RViz and legacy consumer
   `/cf_0/imu`, `/cf_0/odom`, bridged by `ros_gz_bridge`); `cf_1` is the **crazyswarm2/cflib**
   side (`/cf_1/pose`, `/cf_1/cmd_vel_legacy`, `/cf_1/imu`), named by
   `ros2_ws/src/crazyswarm2/crazyflie/config/crazyflies.yaml`. `hopcopter` subscribes to both
-  and the mismatch is intentional — do not "normalize" it.
+  and the mismatch is intentional — do not "normalize" it. Its pose is neither: it reads
+  `/vicon/lidar_hopper/lidar_hopper`, which `vicon_sim` makes from `/cf_0/odom`.
+- **Pitch sign through `cf.cmdVel`.** This tree's cflib server sends `pitch = -linear.x`, and
+  `lsongcityu/crazyswarm2`'s sends `linear.x`. hopcopter calls `cf.cmdVel(roll, -pitch, ...)` for
+  this tree. On a server from the fork, drop that minus.
 - **Absolute paths are hardcoded** to `/home/zweminhtetaung/hopcopter-bmp/data/...` in the CSV
   loggers (e.g. `hopcopter.py`, `ballistic_planner_node.cpp`; `lio_anchor` and
   `lidar_elevation_mapper` take a `data_dir` parameter). CSV logging breaks silently for any

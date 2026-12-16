@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'hopcopter = hopping_robot.hopcopter:main'
+            'hopcopter = hopping_robot.hopcopter:main',
+            'vicon_sim = hopping_robot.vicon_sim:main',
         ],
     },
 )

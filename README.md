@@ -86,7 +86,7 @@ source install/setup.bash
 The 2.5D ballistic hopping A* planner (C++ port of
 `hopcopter-ballistic-planning/`) plans **once** per goal on a known elevation
 map published by `elevation_map_publisher`, and does not use a LiDAR bridge or
-TF broadcaster. **7 terminals**; source every terminal as above. To build the
+TF broadcaster. **8 terminals**; source every terminal as above. To build the
 map from the LiDAR instead, see
 [Running with the LiDAR map](#running-with-the-lidar-map-hopcopter_perception).
 
@@ -146,11 +146,37 @@ push of at most 4 J/kg per hop and no landing tilted more than 20°
 ros2 run ballistic_motion_planner ballistic_planner_node
 ```
 
-### Terminal 7 — Hopcopter Controller
+### Terminal 7 — Simulated Vicon
+
+hopcopter takes its pose from Vicon (`vicon_receiver/msg/Position`), as `hopcopter_vicon_ros.py`
+in `lsongcityu/crazyflie_hopcopter` does. In the simulation `vicon_sim` publishes it from Gazebo's
+pose (Terminal 4) on `/vicon/lidar_hopper/lidar_hopper`, stamped with sim time:
+
+```bash
+ros2 run hopping_robot vicon_sim
+```
+
+### Terminal 8 — Hopcopter Controller
 
 ```bash
 ros2 run hopping_robot hopcopter
 ```
+
+hopcopter is a Crazyswarm script (the framework of `hopcopter_vicon_ros.py`): it waits for the
+cflib server (Terminal 2), runs its 100 Hz loop with `timeHelper.sleepForRate`, and sends the
+commands with `cf.cmdVel`. The velocity is the Vicon position differentiated on the Vicon stamps,
+and every 10 ticks it sends the Vicon attitude to the firmware with `cf.send_extPose`. Its node is
+still called `hopcopter` (`ros2 param set /hopcopter ...`). Parameters, read at start-up:
+`cf_name` (`cf_1`), `vicon_topic` (`/vicon/lidar_hopper/lidar_hopper`) and
+`extpose_zero_position` (`false`: send the Vicon position with the attitude; `true` sends
+(0, 0, 0) as `hopcopter_vicon_ros.py` does, which pulls the SITL firmware's Kalman position to the
+origin).
+
+On the robot, the vendored receiver (`ros2_ws/src/ros2-vicon-receiver`, from
+`lsongcityu/ros2-vicon-receiver`) replaces Terminal 7:
+`ros2 launch vicon_receiver client.launch.py hostname:=<vicon-pc-address>`. Its `vicon_client`
+needs the Vicon DataStream SDK (`install_libs.sh` copies it into `/usr/lib`); without it only the
+message is built.
 
 ### Start and Send a Goal
 
@@ -178,7 +204,7 @@ Terminal 1 keeps `-x 0 -y 0`. The goal is the Python `GOAL` in world coordinates
 | Lilypads | `crazysim_lilypads` (with `-z 3.4`) | `lilypads` | (11.75, 0.0) |
 | Slanted pads | `crazysim_slanted_pads` (with `-z 3.4`) | `slanted_pads` | (15.85, 0.0) |
 
-Copy-paste commands for each world (Terminals 2–4, 6 and 7 are the same for every world).
+Copy-paste commands for each world (Terminals 2–4 and 6–8 are the same for every world).
 Send the goal after pressing **Play** and waiting for the warm-up hops.
 
 #### Stairs
@@ -315,7 +341,7 @@ hopcopter_perception`). A leftover `lidar_sim_adapter` sends FAST-LIO every scan
 pose diverges. `lio_anchor` refuses to release the robot while a sensor topic has two publishers,
 and the mapper warns above 11 scans/s.
 
-**Five terminals** (each sourced as above):
+**Six terminals** (each sourced as above):
 
 ```bash
 # 1. Gazebo: -H holds the robot until the pipeline releases it (add -z 3.4 for lilypads)
@@ -331,7 +357,10 @@ ros2 launch hopcopter_perception lidar_mapping.launch.py scenario:=low_wall
 # 4. Planner
 ros2 run ballistic_motion_planner ballistic_planner_node
 
-# 5. hopcopter
+# 5. The simulated Vicon (hopcopter's pose)
+ros2 run hopping_robot vicon_sim
+
+# 6. hopcopter
 ros2 run hopping_robot hopcopter
 ```
 

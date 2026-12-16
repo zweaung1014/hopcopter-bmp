@@ -322,6 +322,46 @@
     was later redesigned; see "Changed".)
 
 ### Changed
+- **hopcopter runs on the framework of `hopcopter_vicon_ros.py`.** That script is a labmate's, in
+  `lsongcityu/crazyflie_hopcopter`, which they report is more stable on Vicon. The control logic is
+  unchanged; what changed is how hopcopter gets its state and sends commands.
+  - **The loop.** hopcopter is a Crazyswarm script: `Crazyswarm()` and a 100 Hz loop on
+    `timeHelper.sleepForRate`, which spins crazyflie_py's node between ticks. It replaces the rclpy
+    timer. The node is renamed `hopcopter`, so `ros2 param set /hopcopter ...` still works.
+  - **The pose.** It comes from Vicon (`vicon_receiver/msg/Position`, mm) on
+    `/vicon/lidar_hopper/lidar_hopper`, with a queue of 1. It replaces the Gazebo odometry.
+  - **The velocity.** It is the Vicon position differentiated on the Vicon stamps every tick (a
+    2-step `Differentiator`, world frame). Before, there were three velocities: one differentiated
+    on `time.time()` for the jumping-state tracker and the PID, the one-frame odom difference for
+    the push cutoff, and the odom twist rotated to world frame for the apex prediction. In the
+    simulation, Gazebo positions on sim time differentiated on wall time read low whenever the
+    real-time factor was below 1. The first frame seeds the differentiators, because the sim
+    stamps start near 0 s and the first rate would otherwise read tens of m/s.
+  - **Commands and ext pose.** Commands go out with `cf.cmdVel`. Every 10 ticks
+    `cf.send_extPose` sends the firmware the Vicon attitude. The labmate's script sends the
+    position as (0, 0, 0); here it goes with the Vicon position, because the SITL firmware's
+    Kalman filter fuses the position (`extpose_zero_position:=true` sends zeros).
+  - **New parameters.** `cf_name` (`cf_1`), `vicon_topic`, `extpose_zero_position`.
+  - **The CSVs.** They keep their column names for `calibrate_hops.py`: `odom_stamp` and `pos_*`
+    are the Vicon stamp and position, `odom_v*` the controller's velocity, and `diff_v*` the
+    one-frame difference.
+  - **New: `vicon_sim`** (hopping_robot). It republishes `/cf_0/odom` as `Position`, stamped with
+    sim time, and is one more terminal in both modes.
+  - **New: `ros2_ws/src/ros2-vicon-receiver`** (`lsongcityu/ros2-vicon-receiver`, vendored). Its
+    `vicon_client` is built only when the Vicon DataStream SDK is in `/usr/lib`.
+  - **crazyswarm2, from `lsongcityu/crazyswarm2` (`hopcopter/onboard`).** `crazyflie_py` gains
+    `cmdVel`, `send_extPose` and that branch's `TimeHelper`, which waits in `spin_once` instead of
+    busy-spinning and warns on overruns. The cflib server gains the `<cf>/ext_pose` subscription.
+    This server still negates pitch and the fork's does not, so hopcopter sends `-pitch`.
+  - **Headless simulation runs, 2026-12-15, against the previous hopcopter:**
+
+    | World | Hops to goal (new / old) | Apex error, mean / rms (cm) | Steered landing miss (cm) | Fall attitude error |
+    |---|---|---|---|---|
+    | low_wall | 4 / 4 | new −1.1 / 1.5, old −0.5 / 1.3 | new 4–7, old 4–5 (one 20) | about the same |
+    | stairs | 9 / 9 | new −0.9 / 1.6, old −0.4 / 1.3 | new mean 10.4, old 9.6 | about the same |
+
+    The apex sits about 5 mm lower because the 2-step velocity lags about 10 ms. The loop held
+    10 ms ticks (p99 11.3 ms).
 - **On a LiDAR map a step counts as an edge from 0.153 m per cell** (`standable.lidar_steep_noise`
   0 → 0.02, in `ballistic_planner_node`, `ballistic_plan_check` and hopcopter's clearance re-check,
   `lidar_steep_noise`). The 60° rule makes an edge of a jump over 0.173 m per cell, and the stairs'

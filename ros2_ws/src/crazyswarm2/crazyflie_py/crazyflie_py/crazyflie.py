@@ -17,7 +17,7 @@ from collections import defaultdict
 from crazyflie_interfaces.msg import FullState, Position, Status, TrajectoryPolynomialPiece
 from crazyflie_interfaces.srv import Arm, GoTo, Land, \
     NotifySetpointsStop, StartTrajectory, Takeoff, UploadTrajectory
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, PoseStamped, Twist
 import numpy as np
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import DescribeParameters, GetParameters, ListParameters, SetParameters
@@ -57,7 +57,12 @@ class TimeHelper:
         # self.rosRate = None
         self.rateHz = None
         self.nextTime = None
+        self.lastTime = None  # when sleepForRate last returned
         # self.visualizer = visNull.VisNull()
+
+    # sleep() and sleepForRate() are from lsongcityu/crazyswarm2 (branch hopcopter/onboard,
+    # 47dacca), the fork hopcopter_vicon_ros.py runs on: they wait in spin_once instead of
+    # busy-spinning, and warn when the loop's own work overruns a period.
 
     def time(self):
         """Return current time in seconds."""
@@ -68,7 +73,8 @@ class TimeHelper:
         start = self.time()
         end = start + duration
         while self.time() < end:
-            rclpy.spin_once(self.node, timeout_sec=0)
+            # rclpy.spin_once(self.node, timeout_sec=0)
+            rclpy.spin_once(self.node, timeout_sec=max(0.0, end - self.time()))
 
     def sleepForRate(self, rateHz):
         """Sleep so that, if called in a loop, executes at specified rate."""
@@ -82,9 +88,17 @@ class TimeHelper:
         if self.nextTime is None or self.rateHz != rateHz:
             self.rateHz = rateHz
             self.nextTime = self.time() + 1.0 / rateHz
+        elif self.lastTime is not None and self.time() - self.lastTime >= 1.0 / rateHz:
+            # The loop's own work since the last call took a whole period or more.
+            # (Measured from lastTime, not nextTime: after a resync nextTime is the
+            # previous return time, so the step right after it would warn as well.)
+            print('warning: loop frequency lower than expected!')
         while self.time() < self.nextTime:
-            rclpy.spin_once(self.node, timeout_sec=0)
-        self.nextTime += 1.0 / rateHz
+            # rclpy.spin_once(self.node, timeout_sec=0)
+            rclpy.spin_once(self.node, timeout_sec=max(0.0, self.nextTime - self.time()))
+        # Resync if running late, so overruns do not cause an unpaced burst of iterations.
+        self.nextTime = max(self.nextTime + 1.0 / rateHz, self.time())
+        self.lastTime = self.time()
 
     def isShutdown(self):
         """Return True if the script should abort, e.g. from Ctrl-C."""
@@ -179,11 +193,20 @@ class Crazyflie:
 
         # self.cmdVelPublisher = rospy.Publisher(
         #   prefix + '/cmd_vel', geometry_msgs.msg.Twist, queue_size=1)
+        # cmdVel and send_extPose, as in lsongcityu/crazyswarm2 (hopcopter/onboard)
+        self.cmdVelPublisher = node.create_publisher(
+            Twist, prefix + '/cmd_vel_legacy', 1)
+        self.cmdVelMsg = Twist()
 
         self.cmdPositionPublisher = node.create_publisher(
             Position, prefix + '/cmd_position', 1)
         self.cmdPositionMsg = Position()
         self.cmdPositionMsg.header.frame_id = '/world'
+
+        self.extposePublisher = node.create_publisher(
+            PoseStamped, prefix + '/ext_pose', 10)
+        self.extposeMsg = PoseStamped()
+        self.extposeMsg.header.frame_id = '/world'
 
         # self.cmdVelocityWorldPublisher = rospy.Publisher(
         #   prefix + '/cmd_velocity_world', VelocityWorld, queue_size=1)
@@ -698,6 +721,62 @@ class Crazyflie:
     #     msg.angular.z = yawrate
     #     msg.linear.z = thrust
     #     self.cmdVelPublisher.publish(msg)
+
+    def cmdVel(self, roll, pitch, yawrate, thrust):
+        """
+        Send a streaming command of the 'easy mode' manual control inputs.
+
+        From lsongcityu/crazyswarm2 (hopcopter/onboard): published on
+        ``<prefix>/cmd_vel_legacy``, which crazyflie_server sends with
+        ``commander.send_setpoint``. Note this tree's server negates pitch (``pitch =
+        -msg.linear.x``) and the fork's does not.
+
+        Args:
+        ----
+            roll (float): Roll angle. Degrees.
+            pitch (float): Pitch angle. Degrees.
+            yawrate (float): Yaw angular velocity. Degrees / second.
+            thrust (float): Thrust magnitude, in [0, 2^16).
+
+        """
+        self.cmdVelMsg.linear.x = pitch
+        self.cmdVelMsg.linear.y = roll
+        self.cmdVelMsg.angular.z = yawrate
+        self.cmdVelMsg.linear.z = thrust
+        self.cmdVelPublisher.publish(self.cmdVelMsg)
+
+    def send_extPose(self, x, y, z, qx, qy, qz, qw, frame_id=None):
+        """
+        Publish :class:`geometry_msgs.msg.PoseStamped` on ``<prefix>/ext_pose``.
+
+        From lsongcityu/crazyswarm2 (hopcopter/onboard). crazyflie_server sends it to the
+        firmware with ``extpos.send_extpose`` (position and quaternion).
+
+        Args:
+        ----
+            x: x position in meters.
+            y: y position in meters.
+            z: z position in meters.
+            qx, qy, qz, qw: quaternion; qx None sends the identity.
+            frame_id: frame id of the pose. Default '/world'.
+
+        """
+        self.extposeMsg.header.stamp = self.node.get_clock().now().to_msg()
+        self.extposeMsg.header.frame_id = frame_id if frame_id is not None else '/world'
+        self.extposeMsg.pose.position.x = float(x)
+        self.extposeMsg.pose.position.y = float(y)
+        self.extposeMsg.pose.position.z = float(z)
+        if qx is None:
+            self.extposeMsg.pose.orientation.x = 0.0
+            self.extposeMsg.pose.orientation.y = 0.0
+            self.extposeMsg.pose.orientation.z = 0.0
+            self.extposeMsg.pose.orientation.w = 1.0
+        else:
+            self.extposeMsg.pose.orientation.x = float(qx)
+            self.extposeMsg.pose.orientation.y = float(qy)
+            self.extposeMsg.pose.orientation.z = float(qz)
+            self.extposeMsg.pose.orientation.w = float(qw)
+        self.extposePublisher.publish(self.extposeMsg)
 
     def cmdPosition(self, pos, yaw=0.):
         """

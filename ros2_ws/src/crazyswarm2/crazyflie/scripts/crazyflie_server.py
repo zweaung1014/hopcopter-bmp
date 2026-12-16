@@ -307,6 +307,12 @@ class CrazyflieServer(Node):
                 "/cmd_vel_legacy", partial(self._cmd_vel_legacy_changed,
                                            uri=uri), 10
             )
+            # crazyflie_py's send_extPose (as in lsongcityu/crazyswarm2, hopcopter/onboard)
+            self.create_subscription(
+                PoseStamped, name +
+                "/ext_pose", partial(self._extpose_changed,
+                                     uri=uri), 10
+            )
             self.create_subscription(
                 Hover, name +
                 "/cmd_hover", partial(self._cmd_hover_changed, uri=uri), 10
@@ -1116,6 +1122,23 @@ class CrazyflieServer(Node):
         thrust = int(min(max(msg.linear.z, 0, 0), 60000))
         self.swarm._cfs[uri].cf.commander.send_setpoint(
             roll, pitch, yawrate, thrust)
+
+    def _extpose_changed(self, msg, uri=""):
+        """
+        Topic update callback to send an external pose (position and quaternion) to the
+            crazyflie, from crazyflie_py's send_extPose (lsongcityu/crazyswarm2)
+        """
+        x = msg.pose.position.x
+        y = msg.pose.position.y
+        z = msg.pose.position.z
+        quat = msg.pose.orientation
+
+        if isnan(quat.x):
+            self.swarm._cfs[uri].cf.extpos.send_extpos(
+                x, y, z)
+        else:
+            self.swarm._cfs[uri].cf.extpos.send_extpose(
+                x, y, z, quat.x, quat.y, quat.z, quat.w)
 
     def _cmd_hover_changed(self, msg, uri=""):
         """

@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'hopcopter = hopping_robot.hopcopter:main'
+            'hopcopter = hopping_robot.hopcopter:main',
+            'odom_noise = hopping_robot.odom_noise_node:main',
         ],
     },
 )

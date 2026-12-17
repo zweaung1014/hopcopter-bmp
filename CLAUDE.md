@@ -46,14 +46,14 @@ under `crazyflie-firmware/tools/crazyflie-simulation/`). The project's own code 
 | `ros2_ws/src/hopcopter_msgs/` | `HopPlan` / `PlannedHop` messages: each planned hop's takeoff |
 | `ros2_ws/src/elevation_map_publisher/` | C++ publisher of the known 2.5D `/elevation_map` (`elevation_map_publisher_node`); the scenarios' maps in a header (`scenarios.hpp`) |
 | `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check` |
-| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib` |
+| `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib`; `odom_noise` (Gazebo's odometry at a noise level, for the RL comparison) |
 | `ros2_ws/src/nlp_goal_interface/` | Python Claude-powered goal parser (`nlp_goal_node`) |
 | `ros2_ws/src/tf_transform_broadcast/` | Python TF broadcaster |
 | `ros2_ws/src/tutorial_interfaces/`, `pc2tocustom/` | Livox custom point messages (legacy path, not in the live pipeline) |
 | `crazyflie-firmware/tools/crazyflie-simulation/simulator_files/gazebo/` | SITL launch scripts, world, and the robot model **jinja template** |
 | `hopcopter-ballistic-planning/` | Reference-only standalone Python 2.5D ballistic planner (the port source) |
-| `rl/` | hopsim (the robot in MuJoCo), odometry noise, the RL env, SAC training and evaluation (docs/RL_hopping.md, `rl/README.md`); runs in the repo `.venv` with `PYTHONPATH=` |
-| `experiment_results/` | Experiment reports (experiment 1: RL residual against the classical controller, in hopsim) |
+| `rl/` | hopsim (the robot in MuJoCo), odometry noise, the RL env, SAC training and evaluation (docs/RL_hopping.md, `rl/README.md`); runs in the repo `.venv` with `PYTHONPATH=`. `rl/gazebo/run.py` runs the Gazebo matrix headless (system python, ROS sourced) |
+| `experiment_results/` | Experiment reports (experiment 1: RL residual against the classical controller, in hopsim; experiment 2: the same controllers in Gazebo) |
 
 ## Build and run
 
@@ -170,7 +170,7 @@ per hop. The apex decision and the hop cycle live ROS-free in `JumpLib/hop_contr
 (`HopController`, `HopCycle`), which hopcopter calls and hopsim runs unchanged. Parameters added
 for the RL work keep today's behavior by default: `controller_mode` (`classical` | `rl`, with
 `rl_policy_path` to a `policy.npz`: the residual of `JumpLib/rl_policy.py`), `velocity_source`
-(`diff` | `odom`) and `topics.odom`. It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
+(`diff` | `odom`), `topics.odom`, and C2's guards `landing_tilt_max_deg` (20) and `apex_margin` (0). It consumes the marker (id=400) into a `WaypointTracker` (`JumpLib/waypoint_tracker.py`,
 pure Python, unit-tested in `test/test_waypoint_tracker.py`). At each steering apex (3 → 1), at
 most once per real touchdown, the tracker decides from the predicted **foot** landing point P
 (LSE's CoM prediction minus the leg along the planned landing attitude) where the next hop aims:

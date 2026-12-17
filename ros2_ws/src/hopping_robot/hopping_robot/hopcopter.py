@@ -229,8 +229,11 @@ class hopcopter(Node):
         self._apex_abs_time = -math.inf     # Abs_time of the latest apex
         self._touchdown_since_decision = True
         self._decision = None               # latest committed Decision
-        # Braking tilt guard (D4): never command a landing tilt above this
-        self.landing_tilt_max = math.radians(20.0)
+        # Braking tilt guard (D4): never command a landing tilt above this. landing_tilt_max_deg and
+        # apex_margin (added to every waypoint's target apex) are C2's noise-tuned guards
+        # (docs/RL_hopping.md; rl/c2_tuning.json: 12 deg, 0.10 m); the defaults keep today's controller
+        self.landing_tilt_max = math.radians(self.declare_parameter('landing_tilt_max_deg', 20.0).value)
+        self.apex_margin = float(self.declare_parameter('apex_margin', 0.0).value)
 
         # Each hop's takeoff is re-solved at the apex before its landing, from the predicted touchdown
         # and arrival (stage 4). The model's constants are the ones stages 0-4 measured; see
@@ -709,7 +712,7 @@ class hopcopter(Node):
                     # Each point's z is the planner's target apex for the hop that lands on it.
                     # The tracker syncs to the path at the next steering apex, from where that
                     # flight lands, so points behind the robot need no filtering here.
-                    self.tracker.set_path([(p.x, p.y, p.z) for p in msg.points])
+                    self.tracker.set_path([(p.x, p.y, p.z + self.apex_margin) for p in msg.points])
                     self._delete_time = None
                     # Its HopPlan carries the same stamp; it usually arrives first
                     self.path_plan = None
@@ -935,17 +938,25 @@ class hopcopter(Node):
             decision = [int(hop['decided']), d.mode, idx(hop['land_before']), idx(d.land), d.retries]
             foot = [f4(hop['foot'][0]), f4(hop['foot'][1])]
             za = hop['z_land']
+            # A 'stall' solve has no launch (d_out None: not even a hop in place can be flown),
+            # so its takeoff fields are blank; reading them raised AttributeError and stopped
+            # the control timer
+            flown = f.d_out is not None
+            launch = ([f'{math.degrees(f.alpha_leg):.3f}', f4(f.v_leg), f4(f.v_h)] if flown
+                      else ['', '', ''])
+            flight = ([f4(fc.t_push), f4(fc.t_up), f4(fc.t_down), f4(float(np.linalg.norm(fc.kick_x))),
+                       f4(float(np.linalg.norm(fc.kick_v))), f4(float(np.linalg.norm(fc.lift_dx))),
+                       f'{math.degrees(tilt_of(fc.z_lift)):.3f}', f4(fc.land[0]), f4(fc.land[1])]
+                      if flown else [''] * 9)
             steer = [
-                hop['solve'], f'{math.degrees(f.alpha_leg):.3f}', f4(f.v_leg), f4(f.v_h),
+                hop['solve'], *launch,
                 f4(hop['raised']),
                 f'{math.degrees(math.atan2(dc[1], dc[0])):.3f}',
                 f'{math.degrees(math.asin(self.saturation(dc[2], 1.0, -1.0))):.3f}',
                 f'{self.LJC.roll:.3f}', f'{self.LJC.pitch:.3f}', f'{math.degrees(tilt_of(za)):.3f}',
                 f'{math.degrees(hop["tilt_needed"]):.3f}', int(hop['tilt_needed'] > self.landing_tilt_max),
                 f'{math.degrees(hop["theta_v"]):.3f}', f4(za[0]), f4(za[1]), f4(za[2]),
-                f4(fc.t_push), f4(fc.t_up), f4(fc.t_down), f4(float(np.linalg.norm(fc.kick_x))),
-                f4(float(np.linalg.norm(fc.kick_v))), f4(float(np.linalg.norm(fc.lift_dx))),
-                f'{math.degrees(tilt_of(fc.z_lift)):.3f}', f4(fc.land[0]), f4(fc.land[1]),
+                *flight,
             ]
             k = hop['land_before']
             if k is None and self.tracker.path:
@@ -1352,6 +1363,4 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
 

@@ -30,6 +30,26 @@
   odometry's twist instead of differentiating the pose; the `hardware` branch's name) and
   `topics.odom` (the state topic, `/cf_0/odom`). The apex CSV gains `rl_a_along`, `rl_a_across`,
   `rl_a_apex`, `rl_shield`.
+- **The Gazebo evaluation** (docs/RL_hopping.md, S5; `experiment_results/experiment_2_gazebo/`).
+  - `rl/gazebo/run.py` runs episodes headless, each from scratch: Gazebo's server, the robot and its
+    SITL firmware, the cflib server, the bridge, the known map, the planner, hopcopter (and
+    `odom_noise`). It presses Play, sends the goal after the warm-up, and scores the episode from
+    Gazebo's truth as hopsim does. It runs on its own Gazebo partition and ROS domain (37).
+    The plugin binds its UDP ports ~2 s after the spawn service returns, and a cflib server or
+    firmware that knocks before that never connects: the runner waits for the ports.
+  - `rl/gazebo/report.py` writes the tables and the sim-to-sim gap against hopsim's experiment 1.
+  - `odom_noise` (hopping_robot): Gazebo's odometry at noise level N0v–N3, through hopsim's raw
+    path or its estimator (`JumpLib/odom_noise.py`, moved from `rl/hopsim/noise.py`, which
+    re-exports it), on `/cf_0/odom_noisy`.
+  - `worlds/crazysim_flat.sdf`: the twin of the `flat` map (the low_wall world without its wall).
+- **hopcopter parameters for C2** (defaults unchanged): `landing_tilt_max_deg` (20) and
+  `apex_margin` (0, added to every waypoint's target apex); `rl/c2_tuning.json` has C2's 12° and
+  0.10 m.
+- **Fix: hopcopter exited on a stall solve.** When an arrival is too slow to fly even a hop in
+  place (an apex detected near the ground after a landing that lost its bounce), `HopController`
+  returns solve `stall` with a `Takeoff` that has no launch, and `_log_apex_decision` read its
+  `alpha_leg`: the AttributeError stopped the control timer (once in experiment 2's 300 Gazebo
+  episodes, on the stairs). The apex CSV now leaves that row's launch and flight fields blank.
 - **The planner cuts a plan instead of deleting it** (docs/replan_cut_plan.md; fix A of the
   stairs replan loop, docs/lidar_cell_memory_plan.md). On the stairs every plan was deleted
   0.3–1.7 s after it went out: a cell beside a riser read wrong when planned and was corrected a

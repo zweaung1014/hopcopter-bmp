@@ -3,16 +3,13 @@
     ros2 launch hopcopter_perception hardware.launch.py state:=vicon map:=known
 
 Starts, from config/hardware.yaml (the robot's measured geometry):
-  - livox_ros_driver2 (config/mid360_hw.json): /livox/lidar (CustomMsg) and /livox/imu (in g);
-  - the mount's static TF: base_link -> livox_frame -> the Mid-360's IMU (and, under FAST-LIO's
-    body, the LiDAR's origin, which the mapper casts its rays from);
-  - hopcopter_state: /hopcopter/odom, /hopcopter/pose, /hopcopter/imu, TF world -> base_link,
-    from Vicon (state:=vicon) or from FAST-LIO and the IMU (state:=lio);
+  - livox_ros_driver2 (config/mid360_hw.json);
+  - the mount's static TF: base_link -> livox_frame -> the IMU (and the LiDAR under FAST-LIO's body);
+  - hopcopter_state, from Vicon (state:=vicon) or FAST-LIO and the IMU (state:=lio);
   - FAST-LIO (config/fast_lio_hw.yaml), when the LiDAR map or the LIO state needs it;
-  - lio_anchor: the world -> camera_init anchor, taken while the robot is held still, and the
-    latched /hopcopter/anchor_ready that hopcopter waits for before it lets the operator start.
-    On Vicon it anchors FAST-LIO on the Vicon pose; on LIO by gravity and the floor; with
-    state:=vicon map:=known there is nothing to anchor and it is ready at once;
+  - lio_anchor: the world -> camera_init anchor while the robot is held, and the latched
+    /hopcopter/anchor_ready for hopcopter's Start (on Vicon from its pose, on LIO by gravity and
+    the floor; vicon + known: ready at once);
   - the map: lidar_elevation_mapper on /cloud_registered_body (map:=lidar), or a hand-made
     scenario on /elevation_map (map:=known);
   - joy_node (/joy, 20 Hz): hopcopter's Start (Circle) and emergency stop (Cross).

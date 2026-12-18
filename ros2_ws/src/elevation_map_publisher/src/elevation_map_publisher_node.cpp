@@ -1,16 +1,7 @@
-// Publishes a known, hand-built 2.5D elevation map as grid_map_msgs/GridMap.
-//
-// The scenarios (include/elevation_map_publisher/scenarios.hpp) mirror the maps
-// in hopcopter-ballistic-planning/maps/; each has a Gazebo twin,
-// worlds/crazysim_<scenario>.sdf. In the known-map mode this is the
-// /elevation_map the planner and hopcopter read. With the LiDAR pipeline
-// (hopcopter_perception) it publishes on /elevation_map_known instead
-// (topic:=), as the ground truth the LiDAR map is scored against.
-//
-// OBSTACLE encoding on the wire: NaN in the "elevation" layer (grid_map's
-// native "no value"; the RViz plugin renders it as a hole). Any painted cell
-// whose height >= map.obstacle_height_threshold is emitted as NaN, i.e. an
-// infinitely tall column. The planner converts NaN -> Map2D5::OBSTACLE (-1.0).
+// Publishes a scenario's known 2.5D map (scenarios.hpp) as grid_map_msgs/GridMap on `topic`
+// (/elevation_map, or /elevation_map_known as the LiDAR map's reference), transient_local and
+// republished at publish_rate. Cells at or above map.obstacle_height_threshold go out as NaN in
+// "elevation", which the planner reads as Map2D5::OBSTACLE.
 
 #include <chrono>
 #include <cmath>
@@ -58,15 +49,12 @@ public:
     wall_x_min_ = this->declare_parameter("wall.x_min", 2.5);
     wall_x_max_ = this->declare_parameter("wall.x_max", 2.7);
     publish_rate_ = this->declare_parameter("publish_rate", 1.0);
-    // /elevation_map for the known-map mode; /elevation_map_known when the LiDAR
-    // mapper publishes /elevation_map and this map is only the scoring reference
-    // (hopcopter_perception's lidar_mapping.launch.py)
+    // /elevation_map_known when the LiDAR mapper publishes /elevation_map
     topic_ = this->declare_parameter("topic", std::string("/elevation_map"));
 
     buildMap();
 
-    // transient_local so the planner can join late and still get the map; the
-    // low-rate republish covers volatile subscribers (e.g. the RViz plugin).
+    // transient_local for late joiners; the republish covers volatile subscribers (RViz)
     pub_ = this->create_publisher<grid_map_msgs::msg::GridMap>(
       topic_, rclcpp::QoS(1).transient_local());
     publishMap();
@@ -88,9 +76,7 @@ private:
   {
     map_ = grid_map::GridMap({"elevation"});
     map_.setFrameId(frame_id_);
-    // Center-based geometry; with the defaults the center is (2.0, 0.0) and
-    // the outermost cell centers sit at world -0.45 ... 4.45 / -2.45 ... 2.45,
-    // matching the planner's Map2D5 cell-center lattice exactly.
+    // Centre-based geometry on the planner's Map2D5 cell-centre lattice
     map_.setGeometry(
       grid_map::Length(size_x_, size_y_), resolution_,
       grid_map::Position(origin_x_ + size_x_ / 2.0, origin_y_ + size_y_ / 2.0));

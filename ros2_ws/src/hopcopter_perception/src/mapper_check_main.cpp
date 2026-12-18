@@ -1,33 +1,21 @@
-// Offline check of the elevation mapper (stage 3 of docs/lidar_mapping_plan.md),
-// no ROS graph and no Gazebo. For each scenario it flies a simulated Mid-360
-// (mounted upside down 0.4 m above the base: 40 rings from -52 to +7 deg, 512
-// azimuths, 2 cm range noise) along the robot's known-map plan: hanging at the
-// spawn pose for 1 s, the drop, six hops in place, one hop per waypoint, and
-// hops in place at the goal, with a foot contact at every touchdown. The scans
-// are cast against the scenario's known map (elevation_map_publisher's
-// scenarios.hpp, evaluated exactly, with infinitely tall columns 3 m tall as in
-// the Gazebo worlds) inside a 1.2 m arena wall. It then scores the map as the
-// stage-3 pass criteria do:
-//  - height error on observed cells: median <= 2 cm, 95th percentile <= 5 cm;
-//  - no false obstacles (> 10 cm above the truth) away from terrain edges;
-//  - errors over 10 cm only within one cell of an edge;
-// Reported, not failed on (docs/lidar_map_quality_plan.md): phantoms, cells reading
-// more than 5 cm above every terrain under them (the floor in front of a face taking
-// its height, a rim seen from above read a cell wider), at planning time and at the
-// end; sunken cells, more than 5 cm below it all; and the error on flat terrain.
-//  - no upper bound below the terrain (that would let the planner fly into it);
-//  - along the plan: every landing cell measured, every cell under every arc
-//    measured or bounded.
-// --shift <m> moves the map's lattice by that much in x and y against the world, so
-// faces that sit on cell borders in the worlds fall inside cells.
-// --no-face-filter and --no-edge-attribution turn those off (both off: the mapper before Fix 2).
-// --map-out <dir> writes the map at planning time (after the warm-up hops) to
-// <dir>/lidar_map_<scenario>.txt, for ballistic_plan_check --lidar-maps <dir>:
-// "rows cols resolution origin_x origin_y", then the elevation and the
-// upper_bound, row by row (row = y), nan where there is none.
+// Offline check of the elevation mapper (docs/lidar_mapping_plan.md, stage 3), without ROS or
+// Gazebo. Per scenario it flies a simulated upside-down Mid-360 (0.4 m above the base, 40 rings
+// over -52..+7 deg, 512 azimuths, 2 cm range noise) along the known-map plan: a 1 s hang, the
+// drop, six hops in place, one per waypoint, four at the goal, a foot contact at each touchdown.
+// Scans hit scenarios.hpp's terrain rastered at 1 cm (OBSTACLE columns 3 m tall), inside a 1.2 m
+// arena wall. A scenario fails on:
+//  - height error away from edges: median > 2 cm or 95th percentile > 5 cm;
+//  - false obstacles (> 10 cm above the truth), or errors over 10 cm, away from edges;
+//  - an upper bound below the terrain that no neighbour's dilation covers;
+//  - along the plan: a landing cell unmeasured, or a cell under an arc neither measured nor bounded.
+// Reported only: phantom and sunken cells (> 5 cm above / below all terrain under them), at
+// planning time and at the end, and the error on flat terrain.
+// --shift <m> moves the lattice against the world (faces off cell borders); --no-face-filter and
+// --no-edge-attribution turn those off; --map-out <dir> writes the planning-time map for
+// ballistic_plan_check --lidar-maps.
 // Usage: mapper_check [scenario ...] [--pose-noise <deg>] [--shift <m>] [--no-face-filter]
 //   [--no-edge-attribution] [--map-out <dir>] [--json <dir>] [--verbose].
-// Exits 1 if a scenario fails.
+// Exits 1 if a scenario fails, 2 on an unknown scenario.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -84,9 +72,8 @@ const std::map<std::string, std::vector<Waypoint>> kPlans = {
       {11.75, -0.55, 0.870}, {13.55, -0.05, 1.061}, {15.85, 0.05, 1.036}}},
 };
 
-// The world the synthetic LiDAR sees: the scenario's terrain inside its map,
-// ground elsewhere, and a 1.2 m arena wall 2 m outside the map. Rastered at
-// 1 cm for speed.
+// The scenario's terrain inside its map, ground elsewhere, a 1.2 m arena wall 2 m outside it;
+// rastered at 1 cm.
 class World
 {
 public:
@@ -245,6 +232,8 @@ double percentile(std::vector<double> v, double q)
   return v[k];
 }
 
+// "rows cols resolution origin_x origin_y", then the elevation and the upper_bound, row by row
+// (row = y), nan where there is none
 void write_map(const std::string & file, const ElevationMapper & m)
 {
   std::ofstream f(file);
@@ -458,9 +447,8 @@ Result check(
       }
       return hi - lo > 0.05;
     };
-  // What the planner's clearance test sees, roughly: the height, else the bound,
-  // else a wall, maxed over the 5 x 5 cells around (it dilates terrain edges by
-  // robot_radius + side_clearance, 0.18 m).
+  // Roughly the planner's clearance field: height, else bound, else a wall, maxed over the 5 x 5
+  // cells around (its dilation by robot_radius + side_clearance, 0.18 m)
   std::vector<double> field(static_cast<size_t>(R) * C), dilated(field.size(), -INFINITY);
   for (size_t i = 0; i < field.size(); ++i) {
     const double e = m.elevation(i), ub = m.upper_bound(i);
@@ -478,9 +466,7 @@ Result check(
       }
     }
   }
-  // The terrain under a cell's whole footprint (1 cm samples): a 2.5D cell may
-  // read anything from its lowest to its highest terrain (a face inside it makes
-  // either defensible), but not above or below all of it.
+  // The terrain range under a cell's footprint (1 cm samples): a cell may read anything in it
   auto footprint = [&](int r, int c, double & lo, double & hi) {
       lo = INFINITY;
       hi = -INFINITY;

@@ -3,21 +3,15 @@
     ros2 launch hopcopter_perception lidar_mapping.launch.py scenario:=low_wall
 
 Starts, in place of the README's Terminals 3-5:
-  - ros_gz_bridge (config/bridge_sim.yaml): /clock, /cf_0/imu, /cf_0/odom, the
-    LiDAR and its IMU, and the release of the hold;
-  - lidar_sim_adapter: finite points outside the blind radius -> /lidar/points
-    (the mapper's) and every 3rd of them -> /lio/points (FAST-LIO's); the 1 kHz
-    LiDAR IMU averaged to 200 Hz -> /lio/imu (optionally clipped at the real
-    sensor's range);
+  - ros_gz_bridge (config/bridge_sim.yaml): clock, IMU, odometry, LiDAR, the hold's release;
+  - lidar_sim_adapter: /lidar/points, /lio/points and the averaged /lio/imu;
   - gz_truth_tf: Gazebo's pose as TF (world -> cf_0/base_link -> cf_0/lidar);
-  - FAST-LIO (fastlio_mapping, config/fast_lio_sim.yaml), from the ~/fastlio_ws overlay;
-  - lio_anchor: anchors FAST-LIO's camera_init to the world during the hold,
-    releases the robot, and logs FAST-LIO against Gazebo (data/data_lio/);
-  - lidar_elevation_mapper: /elevation_map from the scans;
-  - elevation_map_publisher on /elevation_map_known: the scenario's known map,
-    which the LiDAR map is scored against (data/data_elevation_map/).
-Gazebo must be started with -H (sitl_singleagent.sh), which holds the robot
-until lio_anchor releases it.
+  - FAST-LIO (config/fast_lio_sim.yaml, from the ~/fastlio_ws overlay);
+  - lio_anchor: anchors camera_init to the world during the hold, releases the robot, logs;
+  - lidar_elevation_mapper: /elevation_map;
+  - elevation_map_publisher on /elevation_map_known: the known map it is scored against.
+Gazebo must be started with -H (sitl_singleagent.sh), which holds the robot until lio_anchor
+releases it.
 
 Arguments:
   scenario:=<world>        the known map's scenario (elevation_map_publisher)

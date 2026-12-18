@@ -6,9 +6,7 @@
         feature_extract_enable: false
         point_filter_num: 1         # unused by the default handler: it keeps every point
         max_iteration: 4
-        # A 20 x 12 m room, not a street (the shipped configs use 0.5). At 0.2 FAST-LIO's
-        # height drifted 4 cm over the first hops and stayed there; 0.1 keeps it under 1 cm
-        # (replays of a low_wall bag, 2026-11-07).
+        # 0.1, not the upstream 0.5: finer voxels hold the height in this 20 x 12 m room (CHANGELOG)
         filter_size_surf: 0.1
         filter_size_map: 0.1
         cube_side_length: 100.0
@@ -16,16 +14,14 @@
         map_file_path: ""
 
         common:
-            lid_topic: "/lio/points"   # lidar_sim_adapter: finite points outside the blind radius
+            lid_topic: "/lio/points"   # lidar_sim_adapter: every 3rd finite point within 0.3-40 m
             imu_topic: "/lio/imu"      # the LiDAR's own IMU, 200 Hz
             time_sync_en: false
             time_offset_lidar_to_imu: 0.0
 
         preprocess:
-            # 5: FAST-LIO's default handler (any type but 1-4; 4 is MID360 in this fork).
-            # Gazebo renders each scan at one instant, so every point's time is 0, and
-            # this handler keeps it. The Velodyne and MID360 handlers would invent
-            # per-point times from the azimuth and "undistort" by up to a rotation.
+            # 5: the default handler (not 1-4; 4 is MID360 here), which keeps Gazebo's point times
+            # of 0; the Velodyne and MID360 handlers would invent times and "undistort"
             lidar_type: 5
             scan_line: 40
             blind: 0.3
@@ -33,11 +29,8 @@
             scan_rate: 10
 
         mapping:
-            # Process noise, not the sensor's white noise (~1e-4): the touchdown
-            # impacts (30-48 ms, 23-30 g, six 200 Hz samples) dominate how wrong the IMU
-            # propagation is. acc_cov 0.1 (the shipped value) let the horizontal speed
-            # after a fast touchdown lag for ~0.5 s (8-10 cm); 3.0 halves that (replay:
-            # RMSE 4.0 -> 1.5 cm with the finer voxels; 0.01 diverged to 40 cm).
+            # Process noise for the touchdown impacts, not the sensor's white noise: 3.0, not the
+            # upstream 0.1, which let the speed lag ~0.5 s after a touchdown (CHANGELOG)
             acc_cov: 3.0
             gyr_cov: 0.1
             b_acc_cov: 0.0001

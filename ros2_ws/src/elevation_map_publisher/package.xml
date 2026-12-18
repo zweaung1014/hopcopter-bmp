@@ -3,7 +3,7 @@
 <package format="3">
   <name>elevation_map_publisher</name>
   <version>0.1.0</version>
-  <description>Publishes a known 2.5D elevation map as grid_map_msgs/GridMap. Will later be extended to build the map from the LiDAR point cloud.</description>
+  <description>Publishes a scenario's known 2.5D elevation map as grid_map_msgs/GridMap; scenarios.hpp is shared with the offline checks.</description>
   <maintainer email="zweminhtetaung@gmail.com">zweminhtetaung</maintainer>
   <license>Apache-2.0</license>
 

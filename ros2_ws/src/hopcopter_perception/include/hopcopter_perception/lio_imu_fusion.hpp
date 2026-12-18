@@ -1,16 +1,10 @@
-// The robot's state at the IMU's rate from FAST-LIO's poses (docs/hardware_plan.md, "The robot's
-// state"). FAST-LIO publishes one pose per scan (10 Hz), 20-50 ms late, and no velocity; the hop
-// controller needs position and velocity every 10 ms (the push cutoff, the touchdown prediction).
-//
-// An error-state Kalman filter on the IMU (no ROS, Eigen only; state_check drives it offline):
-//  - the nominal state is the IMU's position p and velocity v in the world and its attitude q
-//    (world <- IMU), propagated by every IMU sample (specific force and rate, IMU frame);
-//  - the error state is [dp, dv, dtheta], dtheta a world-frame rotation (R = Exp(dtheta) R_hat);
-//  - each FAST-LIO pose (and its velocity, from a patched FAST-LIO) corrects the state at its own
-//    stamp: the filter keeps the state after every IMU sample of the last `history` seconds,
-//    applies the correction there, and integrates the samples since again (buffer and replay).
-// IMU biases are not estimated: the poses at 10 Hz bound what a bias does between them, and the
-// process noise is sized for the touchdowns' impacts (which can clip the IMU), not the sensor.
+// The robot's state at the IMU's rate from FAST-LIO's poses (docs/hardware_plan.md): FAST-LIO
+// gives a pose per scan (10 Hz), 20-50 ms late; the controller needs state every 10 ms.
+// An error-state Kalman filter (no ROS; state_check drives it): nominal p, v (world) and q
+// (world <- IMU) propagated by every IMU sample; error [dp, dv, dtheta], dtheta in the world frame
+// (R = Exp(dtheta) R_hat). Each pose (and patched FAST-LIO's velocity) corrects the state at its
+// stamp, kept for `history` s, and the later samples are replayed. No bias estimation: the 10 Hz
+// poses bound a bias's effect, and the process noise is sized for the touchdowns' impacts.
 #pragma once
 
 #include <cmath>
@@ -50,10 +44,8 @@ struct FusionParams
   double sigma_vel = 0.05;    // [m/s] a FAST-LIO velocity (patched FAST-LIO only)
   double init_sigma_vel = 1.0;  // [m/s] the velocity before the first velocity is known
   double history = 0.5;       // [s] of IMU samples kept for late poses
-  // An IMU that clips (|a| on any axis at its range) loses the rest of a touchdown's impact: the
-  // velocity it integrates is wrong until the next pose. With clip_acc set (the IMU's range
-  // [m/s^2], 0 = it does not clip), a clipped sample's velocity noise is clip_noise, so the next
-  // pose corrects the velocity in full.
+  // clip_acc: the IMU's range [m/s^2] (0 = no clipping). A clipped sample's velocity is wrong until
+  // the next pose, so its noise is clip_noise and that pose corrects the velocity in full.
   double clip_acc = 0.0;
   double clip_noise = 30.0;   // [m/s^2/sqrt(Hz)]
 };
@@ -122,7 +114,7 @@ public:
       x0_ = hist_.front().x;  // x0_ stays the state just before hist_[0]
       hist_.pop_front();
     }
-    // A pose that came before the samples it needs
+    // Poses that arrived before the IMU reached their stamp
     while (!pending_.empty() && pending_.front().t <= s.t) {
       const Pose m = pending_.front();
       pending_.pop_front();
@@ -237,7 +229,7 @@ private:
       return false;  // older than the history
     }
     NavState x = i < 0 ? x0_ : hist_[static_cast<size_t>(i)].x;
-    // Up to the pose's stamp with the sample that ends that step, correct, and on
+    // Propagate to the pose's stamp, correct, then replay the later samples
     const size_t next = static_cast<size_t>(i + 1);
     if (next < hist_.size()) {
       propagate(x, hist_[next].s, m.t - x.t);

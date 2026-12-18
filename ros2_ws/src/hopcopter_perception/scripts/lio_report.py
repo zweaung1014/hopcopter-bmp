@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""FAST-LIO against Gazebo, from lio_anchor's log (stage 2 of docs/lidar_mapping_plan.md).
+"""FAST-LIO against lio_anchor's truth (Gazebo, or Vicon on the robot), from its log.
 
-    lio_report.py [lio_<stamp>.csv]
+    lio_report.py [lio_<stamp>.csv]     # default: the newest data_lio/lio_*.csv
 
-Reads the newest data/data_lio/lio_*.csv by default and prints the stage-2 pass
-criteria: position RMSE <= 5 cm and max <= 10 cm, attitude error <= 1 deg, no
-jump in the error at touchdowns, no divergence. Touchdowns are the minima of
-Gazebo's LiDAR height between hops.
+Prints the stage-2 pass criteria: position RMSE <= 5 cm and max <= 10 cm, attitude error
+<= 1 deg, no jump in the error at touchdowns (the truth's height minima), no divergence.
 """
 import csv
 import glob
@@ -15,7 +13,6 @@ import sys
 
 import numpy as np
 
-# HOPCOPTER_DATA_DIR overrides the data root (default ~/hopcopter-bmp/data)
 DATA = os.path.join(os.environ.get('HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')), 'data_lio')
 
 

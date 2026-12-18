@@ -1,43 +1,22 @@
-// lio_anchor: start FAST-LIO on a held robot, anchor its frame to the world,
-// release the robot, and score FAST-LIO against the truth (stage 2 of
-// docs/lidar_mapping_plan.md; the real robot's modes: docs/hardware_plan.md).
-//
-// FAST-LIO estimates gravity from its first IMU samples, so it cannot start on
-// a falling robot. In the sim the robot spawns held by a DetachableJoint
-// (sitl_singleagent.sh -H); on the real robot the operator holds it. Once
-// FAST-LIO has published odometry for settle_time and min_scans scans, this node
-//  1. publishes the static TF world -> camera_init, taken from one pose during
-//     the hold:  T(world <- imu, truth) * T(camera_init <- imu, FAST-LIO)^-1;
-//     after that, mapping uses only FAST-LIO. The truth is a TF frame at the
-//     LiDAR's IMU (truth_imu_frame): Gazebo's in the sim, Vicon's on the robot
-//     (hopcopter_state puts the Vicon pose of the base in TF, and the mount
-//     carries it to the IMU);
-//  2. publishes the release (std_msgs/Empty on release_topic, bridged to the
-//     joint's detach topic), and the robot drops as it did at Play; and, if
-//     ready_topic is set, a latched std_msgs/Bool true: the world frame is
-//     defined (hopcopter waits for it before it lets the operator start).
-// The modes:
-//   lio      the above (the sim, and the real robot on Vicon);
-//   gazebo   releases after settle_time without waiting for FAST-LIO (the
-//            mapper on Gazebo's pose, stage 3a);
-//   gravity  the real robot without mocap: world z is "up" from the mean of the
-//            LiDAR's IMU during the hold, x the base's heading, and z = 0 the
-//            floor: a plane fitted to FAST-LIO's scans below the robot
-//            (gravity.floor:=fit), or the floor the robot stands on, its base
-//            gravity.base_height above it (gravity.floor:=base_height: stand
-//            the robot on its foot during the hold, then lift it and drop it);
-//   none     no anchor (a hand-made map in the world frame, Vicon state):
-//            ready at once.
-// If FAST-LIO has not started by release_timeout, the robot is released anyway,
-// with an error (no ready: there is no world frame for the map).
-//
-// It never releases while a sensor topic (single_publisher_topics) has more
-// than one publisher: a stale lidar_sim_adapter from an earlier launch sends
-// FAST-LIO every scan and IMU sample twice, out of order, and FAST-LIO clears
-// its buffers and diverges (docs/lidar_map_quality_plan.md, Fix 1).
-//
-// While the robot flies (lio mode) it logs FAST-LIO's pose against the truth for
-// every odometry message, to data/data_lio/lio_<stamp>.csv (scripts/lio_report.py).
+// lio_anchor: anchor FAST-LIO's frame to the world on a held robot, release it, and score
+// FAST-LIO against the truth (docs/lidar_mapping_plan.md; on the robot docs/hardware_plan.md).
+// FAST-LIO estimates gravity from its first IMU samples, so the robot is held (sim:
+// sitl_singleagent.sh -H; robot: by hand). Modes:
+//   lio      once FAST-LIO has run settle_time and min_scans scans, publish the static
+//            world -> camera_init = T(world <- imu, truth) * T(camera_init <- imu, FAST-LIO)^-1
+//            from one held pose (the truth is used for that pose only), then release. The truth
+//            is truth_imu_frame in TF: Gazebo's, or on the robot Vicon's (hopcopter_state and the
+//            mount). Logs FAST-LIO against it per odometry to data_dir/lio_<stamp>.csv
+//            (scripts/lio_report.py);
+//   gazebo   release after settle_time without FAST-LIO (the mapper on Gazebo's pose);
+//   gravity  no mocap: up from the mean IMU over the hold, x the base's heading, z = 0 at a floor
+//            fitted below the robot (gravity.floor:=fit) or gravity.base_height under the base;
+//   none     no anchor (a hand-made map): ready at once.
+// Release: std_msgs/Empty on release_topic; then, if ready_topic is set, a latched Bool true
+// (hopcopter's Start waits for it). If FAST-LIO has not started by release_timeout, release anyway
+// (error), then anchor and send ready once it does. It never releases while a topic in
+// single_publisher_topics has two publishers: FAST-LIO would get every sample twice, out of
+// order, and diverge (docs/lidar_map_quality_plan.md, Fix 1).
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -119,7 +98,7 @@ public:
     const auto release_topic = declare_parameter("release_topic", std::string("/cf_0/release"));
     // "" = none; a latched std_msgs/Bool true once the world frame is defined
     const auto ready_topic = declare_parameter("ready_topic", std::string(""));
-    settle_time_ = declare_parameter("settle_time", 1.0);      // [s, sim] after the first odometry
+    settle_time_ = declare_parameter("settle_time", 1.0);      // [s, sim] after the first odometry (gazebo: truth pose)
     min_scans_ = declare_parameter("min_scans", 5);
     release_timeout_ = declare_parameter("release_timeout", 30.0);  // [s, sim] after the first truth pose
     data_dir_ = declare_parameter("data_dir", hopcopter_perception::data_root() + "/data_lio");
@@ -283,7 +262,7 @@ private:
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,
           "Waiting for the truth pose (%s -> %s in TF; in the sim, press Play)", world_.c_str(),
           truth_frame_.c_str());
-        return;  // no truth pose yet (in the sim, Play not pressed)
+        return;
       }
       t_start_ = t_now;
     }
@@ -381,8 +360,6 @@ private:
     // Everything before the anchor is the hold: drop it from the log.
     pending_.clear();
   }
-
-  // ---- gravity mode ----
 
   void onCloud(const sensor_msgs::msg::PointCloud2 & msg)
   {

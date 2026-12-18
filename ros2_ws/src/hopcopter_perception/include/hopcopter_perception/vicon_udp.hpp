@@ -1,12 +1,7 @@
-// Vicon Tracker's UDP object stream, as the reference hardware code read it
-// (rislab-hopcopter, hardware-local-planning: RisLib/UdpReceiver.py, DataProcessorViCON;
-// port 51001). Each packet:
-//   uint32 FrameNumber, uint8 ItemsInBlock, then per item
-//   uint8 ItemID, uint16 ItemDataSize, then ItemDataSize bytes:
-//     char[24] ItemName (zero-padded), double TransX, TransY, TransZ [mm],
-//     double RotX, RotY, RotZ [rad]
-// all little-endian. The rotation is R = Rx(RotX) Ry(RotY) Rz(RotZ), the reference's conversion,
-// which it flew with. An object Tracker has lost comes as all zeros.
+// Vicon Tracker's UDP object stream, port 51001 (as rislab-hopcopter's RisLib/UdpReceiver.py read
+// it). Each packet, little-endian: uint32 FrameNumber, uint8 ItemsInBlock, then per item uint8
+// ItemID, uint16 ItemDataSize, and ItemDataSize bytes: char[24] ItemName (zero-padded), double
+// TransX, TransY, TransZ [mm], double RotX, RotY, RotZ [rad]. A lost object comes as all zeros.
 #pragma once
 
 #include <algorithm>
@@ -32,7 +27,7 @@ struct ViconObject
   bool tracked = false;                                   // not all zeros
 };
 
-// The rotation of Vicon's Euler angles, as the reference converted them.
+// R = Rx(RotX) Ry(RotY) Rz(RotZ): the reference's conversion, which it flew with
 inline Eigen::Quaterniond vicon_rotation(double rx, double ry, double rz)
 {
   return Eigen::Quaterniond(

@@ -2,14 +2,11 @@
 //
 //   ros2 run hopcopter_perception state_check
 //
-// 1. The LIO + IMU fusion (include/hopcopter_perception/lio_imu_fusion.hpp) on a simulated hopping
-//    flight: hops of 0.73 s with 80 ms stances at ~10 g, a tilting and turning body, the
-//    Mid-360's IMU at 200 Hz (each sample the mean of 5 ms, noise and a constant bias), and
-//    FAST-LIO's poses at 10 Hz with noise, arriving 40 ms late. It runs with and without FAST-LIO's
-//    velocity, and with the IMU clipped at 8 g (the touchdowns then read low), and checks the
-//    velocity at every apex (what hopcopter decides from) and over the whole flight.
-// 2. The Vicon UDP parser (include/hopcopter_perception/vicon_udp.hpp): objects by name and by
-//    ItemID, the reference's rotation, a lost object, a malformed packet.
+// 1. The LIO + IMU fusion on a simulated hopping flight (0.73 s hops, 80 ms ~10 g stances, a 200 Hz
+//    IMU averaged over 5 ms with noise and bias, noisy 10 Hz poses 40 ms late), with and without
+//    FAST-LIO's velocity, unclipped and clipped at 8 g: the velocity at each apex, 0.15 s after
+//    each liftoff, and over the flight.
+// 2. The Vicon UDP parser: objects by name and ItemID, the rotation, a lost object, a bad packet.
 // Exits 1 on a failure.
 #include <cmath>
 #include <cstdio>
@@ -201,9 +198,8 @@ void check_fusion()
 {
   std::printf("LIO + IMU fusion on a simulated hopping flight (30 s, ~38 hops):\n");
   const auto truth = fly(31.0);
-  // Limits: the velocity at the apexes (the touchdown prediction and the steering) and 0.15 s
-  // after liftoff (the push cutoff); with a clipping IMU the stance's velocity is wrong until the
-  // first pose after it, so only the apexes and the climbs are checked there
+  // Limits at the apexes (steering) and 0.15 s after liftoff (push cutoff); a clipping IMU is wrong
+  // through the stance until the next pose, so only those are checked there
   struct Case {const char * name; bool vel; double clip; double v_rms, apex_v, climb_v;};
   const Case cases[] = {
     {"poses only, IMU unclipped       ", false, 0.0, 0.08, 0.05, 0.10},

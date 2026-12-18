@@ -1,23 +1,17 @@
-// hopcopter_state: the real robot's state, for hopcopter and the planner (docs/hardware_plan.md,
-// "The robot's state"). It stands in for what Gazebo gives the sim:
-//   /hopcopter/odom (nav_msgs/Odometry): the base's pose in the world and its twist in base_link
-//       axes, the conventions of the sim's /cf_0/odom;
-//   /hopcopter/pose (geometry_msgs/PoseStamped): the same pose, for the planner (topics.pose);
-//   /hopcopter/imu (sensor_msgs/Imu): the Mid-360's IMU in m/s^2, rotated into base_link axes,
-//       the conventions of the sim's /cf_0/imu (its stance detection reads the z axis). The
-//       IMU sits on the mount, not at the base: the lever arm's terms are left out;
+// hopcopter_state: the real robot's state, in place of Gazebo's (docs/hardware_plan.md):
+//   /hopcopter/odom: the base's pose in the world, its twist in base_link axes (as /cf_0/odom);
+//   /hopcopter/pose: the same pose, for the planner;
+//   /hopcopter/imu: the Mid-360's IMU [m/s^2] in base_link axes, as /cf_0/imu (its stance
+//       detection reads the z axis); the lever arm's terms are left out;
 //   TF world -> base_frame (publish_tf).
-// mode:=vicon  the base from a Vicon rigid body over UDP (Tracker's UDP object stream, the
-//              reference's port 51001; include/hopcopter_perception/vicon_udp.hpp). vicon.offset_*
-//              place base_link in the rigid body's frame. The velocity is the pose's difference
-//              over vicon.vel_window, timed by Vicon's frame numbers; stamps are the receive time.
-// mode:=lio    the base from FAST-LIO's /Odometry (body = the Mid-360's IMU) in the world frame
-//              (lio_anchor's world -> camera_init), fused with the IMU at its rate
-//              (include/hopcopter_perception/lio_imu_fusion.hpp). With lio.use_velocity
-//              (FAST-LIO patched to publish its velocity, patches/) the velocity corrects it too.
-//              Nothing is published once FAST-LIO has been silent for lio.timeout, so hopcopter's
-//              watchdog stops the robot.
-// The mount (base_frame -> imu_frame) comes from TF (the hardware launch's static transforms).
+// mode:=vicon  Tracker's UDP object stream (vicon_udp.hpp); vicon.offset_* place base_link in the
+//              rigid body's frame; the velocity over vicon.vel_window, timed by Vicon's frame
+//              numbers; stamps are the receive time.
+// mode:=lio    FAST-LIO's pose in the world (lio_anchor's world -> camera_init), fused with the IMU
+//              at the IMU's rate (lio_imu_fusion.hpp), with its velocity if lio.use_velocity
+//              (patches/). No state (odom, pose, TF) once FAST-LIO has been silent for lio.timeout:
+//              hopcopter's watchdog then stops the robot.
+// The mount (base_frame -> imu_frame) comes from TF.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -107,8 +101,7 @@ public:
     fp.sigma_pos = declare_parameter("lio.sigma_pos", fp.sigma_pos);
     fp.sigma_att = declare_parameter("lio.sigma_att_deg", fp.sigma_att * 180.0 / M_PI) * M_PI / 180.0;
     fp.sigma_vel = declare_parameter("lio.sigma_vel", fp.sigma_vel);
-    // The IMU's range if it clips at touchdowns [g] (0: it does not): a clipped sample's velocity
-    // is trusted less (lio_imu_fusion.hpp)
+    // The IMU's range [g] if it clips at touchdowns (0: no); clipped samples are trusted less
     fp.clip_acc = declare_parameter("imu.clip_g", 0.0) * 9.80665;
     fusion_ = LioImuFusion(fp);
 
@@ -270,8 +263,6 @@ private:
     publish(stamp, T_w_base, v_base, w_base, &x.P);
   }
 
-  // ---- Vicon ----
-
   void viconLoop()
   {
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -324,7 +315,7 @@ private:
 
   void onVicon(const hopcopter_perception::ViconObject & o, const rclcpp::Time & t)
   {
-    // Vicon's own clock: its frame numbers at the rate they arrive at over seconds
+    // Time from Vicon's frame numbers at the rate measured over the first 2 s (receive time until then)
     if (!vicon_t0_ || o.frame < last_frame_) {
       vicon_t0_ = t.seconds();
       frame0_ = o.frame;
@@ -358,8 +349,6 @@ private:
     }
     publish(t, T_w_base, v, w, nullptr);
   }
-
-  // ---- out ----
 
   void publish(
     const builtin_interfaces::msg::Time & stamp, const Eigen::Isometry3d & T_w_base,

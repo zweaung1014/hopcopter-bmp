@@ -1,9 +1,7 @@
-# The real Hopcopter's geometry and sensors, read by launch/hardware.launch.py (plain YAML, not ROS
-# parameters). docs/hardware_plan.md, stage H0: measure them on the robot before the first run.
+# The real Hopcopter's geometry and sensors, for launch/hardware.launch.py (plain YAML, not ROS
+# parameters); measure them before the first run (docs/hardware_plan.md, H0).
 
-# Set to true once `mount` and `vicon` below are measured. The launch refuses to run FAST-LIO (the
-# LiDAR map, or the LIO state) on an unmeasured mount: a wrong mount puts the LiDAR map in the
-# wrong place relative to the world the controller flies in.
+# The launch refuses FAST-LIO (map:=lidar or state:=lio) unless true: a wrong mount misplaces the map.
 measured: true
 
 frames:
@@ -13,26 +11,22 @@ frames:
   imu: hopcopter/livox_imu        # the Mid-360's IMU: FAST-LIO's body frame
   lio_lidar: hopcopter/lio_lidar  # the LiDAR's origin under FAST-LIO's body (the mapper's rays)
 
-# base_link -> livox_frame: where the Mid-360's origin sits on the robot [m], and its roll, pitch,
-# yaw [deg] (ZYX). The real robot carries it upright (D1); the sim's mount is upside down 0.4 m
-# above the base (roll 180). Placeholder values until measured.
+# base_link -> livox_frame: the Mid-360's origin on the robot [m] and its roll, pitch, yaw [deg]
+# (ZYX). xyz is still the sim's placeholder (docs/hardware_instructions.md, section 8).
 mount:
   xyz: [0.0, 0.0, 0.4]
   rpy_deg: [180.0, 0.0, 0.0]
 
-# The Mid-360's IMU in the LiDAR's frame [m] (axes aligned with the LiDAR's). It is the negative of
-# FAST-LIO's extrinsic_T (the LiDAR in the IMU's frame), config/fast_lio_hw.yaml: keep the two in
-# step.
+# The Mid-360's IMU in the LiDAR's frame [m]: the negative of fast_lio_hw.yaml's extrinsic_T (keep
+# the two in step).
 imu_in_lidar: [0.011, 0.02329, -0.04412]
 
 # The IMU's accelerometer range [g] if it clips at touchdowns (flat-topped samples in a bag of
 # /livox/imu); 0 = it does not clip. hopcopter_state's LIO fusion trusts a clipped sample less.
 imu_clip_g: 0.0
 
-# Vicon Tracker's UDP object stream (the reference's port 51001). object: the rigid body's name in
-# Tracker ("" = the one with ItemID item_id, as the reference took the first). offset: base_link in
-# the rigid body's frame (where the Crazyflie's centre sits relative to the object's origin) [m],
-# and its roll, pitch, yaw [deg].
+# Vicon Tracker's UDP stream. object: the rigid body's name ("" = the one with ItemID item_id).
+# offset: base_link in the rigid body's frame [m], and its roll, pitch, yaw [deg].
 vicon:
   port: 51001
   object: ""

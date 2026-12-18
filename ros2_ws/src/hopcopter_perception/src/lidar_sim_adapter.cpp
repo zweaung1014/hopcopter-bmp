@@ -1,25 +1,13 @@
-// lidar_sim_adapter: makes Gazebo's LiDAR look like the real one to FAST-LIO
-// (sim only; stage 1 of docs/lidar_mapping_plan.md).
-//
-// Points: /cf_0/lidar/points -> /lidar/points (every finite point outside the
-// blind radius, for the mapper) and /lio/points (every lio_point_stride-th of
-// them, for FAST-LIO). Gazebo's gpu_lidar renders each scan at one instant, so
-// every point's time offset is 0, which is correct; FAST-LIO's default input
-// handler (lidar_type 5 in its config) keeps it. That handler does not drop the
-// rays that hit nothing (non-finite), so this does, and it ignores
-// point_filter_num, so the stride stands in for it: the Mid-360 config FAST-LIO
-// ships keeps every 3rd point. With all 20 k, a scan took up to 51 ms, and
-// FAST-LIO's 10-deep IMU queue (50 ms at 200 Hz, on the same thread) can drop
-// a touchdown's samples. The outputs keep x, y, z and intensity, the frame and
-// the stamp.
-// IMU: /cf_0/lidar_imu -> /lio/imu, averaged down to imu.output_rate (200 Hz,
-// the Mid-360's): Gazebo samples its IMU instantaneously, which at 200 Hz
-// aliases a touchdown (one stance's x velocity came out 6 m/s wrong), where a
-// real IMU averages through its anti-aliasing filter. So Gazebo runs it at 1 kHz
-// and each output is the mean of a window, stamped at the window's mean time:
-// integrating the outputs keeps the velocity change. Then it is optionally
-// clipped at the real sensor's range (imu.acc_limit_g, imu.gyro_limit_dps;
-// 0 = off), so saturation at touchdown can be switched on and off.
+// lidar_sim_adapter (sim only): makes Gazebo's LiDAR look like the real one to FAST-LIO.
+// Points: /cf_0/lidar/points -> /lidar/points (the finite points between the blind radius and
+// max_range, for the mapper) and /lio/points (every lio_point_stride-th, for FAST-LIO). gpu_lidar
+// renders a scan at one instant, so every time offset is 0, which FAST-LIO's default handler
+// (lidar_type 5) keeps; that handler drops neither non-finite points nor by point_filter_num,
+// hence the filter and the stride (keeps FAST-LIO's scans fast enough for its 10-deep IMU queue;
+// CHANGELOG). x, y, z, intensity, frame and stamp are kept.
+// IMU: /cf_0/lidar_imu (1 kHz) -> /lio/imu, the mean of each imu.output_rate window stamped at its
+// mean time (Gazebo's instantaneous samples alias a touchdown; a real IMU averages), optionally
+// clipped at imu.acc_limit_g / imu.gyro_limit_dps (0 = off).
 #include <algorithm>
 #include <cstdint>
 #include <cmath>

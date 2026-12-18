@@ -24,9 +24,8 @@
   <depend>elevation_map_publisher</depend>
 
   <exec_depend>ros_gz_bridge</exec_depend>
-  <!-- fast_lio comes from the ~/fastlio_ws overlay (D8 of docs/lidar_mapping_plan.md) -->
-  <!-- hardware.launch.py: the gamepad, and its config reader. livox_ros_driver2 and fast_lio
-       are overlays outside this workspace (README): not listed, so rosdep does not look. -->
+  <!-- fast_lio and livox_ros_driver2 are overlays outside this workspace (README), so not listed
+       (rosdep would look for them). joy and python3-yaml: hardware.launch.py. -->
   <exec_depend>joy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

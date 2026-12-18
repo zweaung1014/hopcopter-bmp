@@ -1,28 +1,14 @@
-// lidar_elevation_mapper: builds /elevation_map from LiDAR scans (stage 3 of
-// docs/lidar_mapping_plan.md). The map core is elevation_mapper.cpp.
-//
-// Subscribes:  cloud_topic (sensor_msgs/PointCloud2, any frame). Each cloud's
-//                transform to map_frame, and the sensor origin, are looked up
-//                in TF at the cloud's stamp, so one node serves both inputs:
-//                 - the raw scan with Gazebo's pose (stage 3a; a mocap lab):
-//                   /lidar/points in cf_0/lidar, TF from gz_truth_tf;
-//                 - FAST-LIO (stage 3b; the real robot): the same scan read as
-//                   FAST-LIO's IMU frame (cloud_frame:=body), TF world ->
-//                   camera_init (lio_anchor) -> body (FAST-LIO); or FAST-LIO's
-//                   dense /cloud_registered in camera_init with sensor_frame:=body.
-//              /hopcopter/foot_contact (geometry_msgs/PointStamped, map frame):
-//                every touchdown's foot, a near-certain height; the first one
-//                also fills the start disk.
-//              known_map_topic (grid_map_msgs/GridMap, transient_local): the
-//                scenario's known map. Its geometry is adopted when map.size_x
-//                is 0, and it is what the map is scored against.
-// Publishes:   /elevation_map (grid_map_msgs/GridMap, transient_local) at
-//                publish_rate: layers elevation (NaN = no usable height),
-//                upper_bound (NaN = no ray has bounded it), variance, hits.
-// Writes:      data/data_elevation_map/score_<stamp>.csv (one row per publish,
-//                with a known map) and snapshot_<stamp>_<n>.json every
-//                snapshot_period, plus one at shutdown, for
-//                scripts/plot_elevation_map.py.
+// lidar_elevation_mapper: builds /elevation_map from LiDAR scans (docs/lidar_mapping_plan.md);
+// the core is elevation_mapper.cpp. Each cloud's pose (cloud_frame, default the header's) and the
+// sensor origin (sensor_frame, default the cloud's) come from TF at the cloud's stamp. Inputs: in
+// the sim, the scan on Gazebo's pose (gz_truth_tf) or FAST-LIO's (mapper_input raw|registered);
+// on the robot, /cloud_registered_body with sensor_frame hopcopter/lio_lidar. Foot contacts
+// (/hopcopter/foot_contact) are near-certain heights. The known map (known_map_topic) is scored
+// against, and gives the geometry when map.size_x is 0. Publishes /elevation_map
+// (transient_local) at publish_rate: elevation (NaN = no usable height), upper_bound (NaN until
+// three rays have passed, or while a measured top is unseen), variance, hits. Writes
+// score_<stamp>.csv per publish (with a known map), and snapshot_<stamp>_<n>.json every
+// snapshot_period and at shutdown, to data_dir.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -95,9 +81,8 @@ public:
     data_dir_ = declare_parameter(
       "data_dir", hopcopter_perception::data_root() + "/data_elevation_map");
     missed_obstacle_height_ = declare_parameter("score.missed_obstacle_height", 1.0);
-    // The LiDAR runs at 10 Hz. More scans than this per second of scan time, or a
-    // scan not newer than the last, means a second publisher on the cloud topic
-    // (a node left over from an earlier launch): warn (docs/lidar_map_quality_plan.md).
+    // More scans per second than this (the LiDAR runs at 10 Hz), or one not newer than the last,
+    // means a second publisher on the cloud topic: warn
     max_scan_rate_ = declare_parameter("max_scan_rate", 11.0);
 
     MapperParams d;

@@ -1,18 +1,10 @@
 // The known 2.5D maps of each scenario (header-only, no ROS), shared by
-// elevation_map_publisher_node, the planner's offline ballistic_plan_check and
-// hopcopter_perception's offline mapper_check.
-//
-// Scenarios mirror the maps in hopcopter-ballistic-planning/maps/. "low_wall"
-// and "flat" are painted in world coordinates. The others ("stairs",
-// "slope_30deg", "cliff_gap", "maze") are painted in their
-// reference file's frame and placed so its START sits at world (0, 0), where
-// the robot spawns: origin = -START. "lilypads" and "slanted_pads" have no
-// reference file and are painted in world coordinates. Each has a Gazebo twin,
-// worlds/crazysim_<scenario>.sdf, except "lab_flat": the real robot's known
-// map (docs/hardware_plan.md), a flat floor over a 10 x 10 m Vicon volume
-// centred on its origin (map.size_* and map.origin_* fit it to the lab).
-// stairs and cliff_gap are edited from the reference files so the robot's
-// planner (robot_params()) can plan them; see CHANGELOG.md.
+// elevation_map_publisher_node, ballistic_plan_check and mapper_check.
+// stairs, slope_30deg, cliff_gap and maze are painted in their hopcopter-ballistic-planning/maps/
+// file's frame, placed so its START is world (0, 0) (origin = -START); stairs and cliff_gap are
+// edited so robot_params() can plan them (CHANGELOG). The rest are in world coordinates. Gazebo
+// twins: worlds/crazysim_<scenario>.sdf; flat runs in crazysim_default.sdf; lab_flat (the robot's
+// 10 x 10 m Vicon floor, fitted by map.size_* and map.origin_*) has none.
 #pragma once
 
 #include <cmath>
@@ -66,10 +58,8 @@ inline double reference_z(const std::string & scenario, double x, double y)
   using detail::in;
   const double slope = std::tan(30.0 * M_PI / 180.0);
   if (scenario == "stairs") {
-    // maps/stairs.py resized to human stairs, about half the robot's 0.37 m
-    // standing height per riser: eight 0.18 m risers on 0.3 m treads from
-    // x 1.5 (was 0.6 on 0.3 from x 2.0, five steps). The top is 1.44 m from
-    // x 3.6 to the map edge.
+    // maps/stairs.py resized to human stairs: eight 0.18 m risers on 0.3 m treads from x 1.5
+    // (reference: five 0.6 m steps from x 2.0); the top, 1.44 m, from x 3.6 to the map edge.
     if (!in(y, 1.0, 4.0) || x < 1.5) {
       return 0.0;
     }
@@ -83,7 +73,7 @@ inline double reference_z(const std::string & scenario, double x, double y)
     return slope * (std::min(x, 4.5) - 1.0);
   }
   if (scenario == "cliff_gap") {
-    // maps/cliff_gap.py with a 1.0 m gap (was 1.5 m: x 6.5-8.0).
+    // maps/cliff_gap.py with a 1.0 m gap (reference: 1.5 m, x 6.5-8.0).
     if (!in(y, 1.0, 4.0) || x < 2.0) {
       return 0.0;
     }
@@ -97,11 +87,9 @@ inline double reference_z(const std::string & scenario, double x, double y)
     return 0.0;
   }
   if (scenario == "maze") {
-    // maps/maze.py: the 17 scattered poles, a 3 m corridor (y 1.0-4.0) between
-    // two infinitely tall side walls (y 0.8-1.0 and 4.0-4.2), and the 0.5 m
-    // wall at x 7.35-7.65 across the full width. Each pole is the 2 x 2 cells
-    // whose centers lie in its 0.2 m footprint (set_obstacle_region rounds out
-    // to 3-4 cells).
+    // maps/maze.py: 17 poles, a 3 m corridor between OBSTACLE side walls, a 0.5 m wall at
+    // x 7.35-7.65. Each pole is the 2 x 2 cells whose centres lie in its 0.2 m footprint
+    // (set_obstacle_region would round out to 3-4 cells).
     static const double poles[][2] = {
       {2.0, 1.5}, {2.5, 3.5}, {3.5, 2.5}, {4.0, 4.2}, {4.5, 0.8}, {5.5, 3.0}, {5.8, 1.5},
       {6.5, 4.0}, {6.7, 2.2}, {8.5, 2.8}, {8.7, 4.2}, {9.5, 1.5}, {10.0, 3.5}, {10.5, 2.0},
@@ -117,14 +105,9 @@ inline double reference_z(const std::string & scenario, double x, double y)
     return in(x, 7.35, 7.65) ? 0.5 : 0.0;
   }
   if (scenario == "lilypads") {
-    // No reference file: painted in world coordinates (world = reference +
-    // the default origin (-2, -3)), the robot starting at world (0, 0). Two
-    // 2.0 m platforms 10 m apart (start x -1.5 to 1.0, goal x 11.0 to 12.5)
-    // and 20 cylindrical pads between them, 1.8-2.2 m tall, r 0.35-0.75 m.
-    // Everything else is ground at 0: a 2 m pit, deliberately finite (an
-    // OBSTACLE there would forbid flying over it too). A cell is a pad if its
-    // center lies strictly inside the pad's circle; no cell center sits on a
-    // rim at these radii.
+    // In world coordinates (world = reference + the default origin (-2, -3)): two 2.0 m
+    // platforms and 20 pads 1.8-2.2 m tall between them, over a 2 m pit kept finite (an OBSTACLE
+    // would forbid flying over it). A cell is a pad if its centre is strictly inside the circle.
     const double wx = x - 2.0, wy = y - 3.0;
     if (in(wx, -1.5, 1.0) && in(wy, -2.0, 2.0)) {return 2.0;}   // start platform
     if (in(wx, 11.0, 12.5) && in(wy, -1.5, 1.5)) {return 2.0;}  // goal platform
@@ -146,18 +129,11 @@ inline double reference_z(const std::string & scenario, double x, double y)
     return 0.0;
   }
   if (scenario == "slanted_pads") {
-    // No reference file: painted in world coordinates (world = reference +
-    // the default origin (-2, -3)), the robot starting at world (0, 0). Two
-    // 2.0 m platforms (start x -1.5 to 1.0, goal x 15.1 to 16.6) and seven
-    // 1 x 1 m sloped pads between them in two columns that face each other:
-    // each column pad is low on its inner edge (toward y 0), the last pad C
-    // low on its -x edge. Every top stays within 2.0 +- 0.2 m. Consecutive
-    // pads are 1.9 m apart in x, so two pads of one column are 2.8 m apart
-    // edge to edge, past the longest hop (~2.4 m): the plan has to zigzag.
-    // Everything else is ground at 0, a finite 2 m pit as in lilypads. Edges
-    // are multiples of 0.1, so no cell center sits on one. The Gazebo twin
-    // (crazysim_slanted_pads.sdf) builds each top as a tilted slab whose top
-    // face is this plane.
+    // In world coordinates, as lilypads: two 2.0 m platforms and seven 1 x 1 m sloped pads in two
+    // facing columns (each low on its inner edge; the last, C, on its -x edge), tops within
+    // 2.0 +- 0.2 m. Pads of one column are 2.8 m apart, past the longest hop (~2.4 m), so the plan
+    // must zigzag. Edges are multiples of 0.1 (no cell centre on one). The Gazebo twin builds each
+    // top as a tilted slab whose top face is this plane.
     const double wx = x - 2.0, wy = y - 3.0;
     if (in(wx, -1.5, 1.0) && in(wy, -2.0, 2.0)) {return 2.0;}   // start platform
     if (in(wx, 15.1, 16.6) && in(wy, -1.5, 1.5)) {return 2.0;}  // goal platform

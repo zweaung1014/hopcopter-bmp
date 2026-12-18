@@ -10,10 +10,8 @@ namespace
 {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
-// A run of hits well below a cell's estimate that agree with each other (std
-// below this, at least this many) means the estimate itself is wrong (an
-// outlier replaced it, or the pose jumped): the run replaces it. A wall's face
-// under its top never agrees with itself like this.
+// A run of kBelowRun hits well below a cell's estimate, agreeing within kBelowStd, means the
+// estimate is wrong (an outlier, a pose jump): the run replaces it. A wall's face never agrees so.
 constexpr int kBelowRun = 30;
 constexpr double kBelowStd = 0.015;
 }
@@ -208,9 +206,8 @@ bool ElevationMapper::attributable(size_t i, double z, double var, const HitRay 
 void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRay & ray)
 {
   if (face) {
-    // A face point says nothing about the ground of the cell it fell in (it may
-    // be a few cm in front of its face). Where ground hits or a contact made the
-    // estimate, they decide.
+    // A face point says nothing about its cell's ground: where ground hits or a contact made the
+    // estimate, they decide
     if (!std::isnan(h_[i]) && !(flags_[i] & (kFace | kAssumed))) {
       ++n_face_ignored_;
       return;
@@ -254,8 +251,7 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
   const double d = z - h_[i];
   const double s = std::sqrt(var_[i] + var);
   if (d > p_.mahalanobis_threshold * s) {
-    // A higher surface: it replaces the estimate (unless the estimate is a foot
-    // contact, which nothing outranks).
+    // A higher surface replaces the estimate, unless that is a foot contact
     if (!(flags_[i] & kContact)) {
       h_[i] = z;
       var_[i] = var;
@@ -266,8 +262,7 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
     return;
   }
   if (d < -p_.mahalanobis_threshold * s) {
-    // Below the surface (a wall's face under its top): ignored, but a run of
-    // such hits that agree with each other replaces a wrong estimate.
+    // Below the surface (a wall's face under its top): ignored, but it feeds the below-run
     var_[i] = std::max(var_[i], std::min(var_[i] + p_.multi_height_noise,
       p_.max_inflated_sigma * p_.max_inflated_sigma));
     if (flags_[i] & kContact) {
@@ -294,8 +289,7 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
     ++fresh_[i];
   }
   clear_[i] = 0;
-  // A run of lower hits is correcting this estimate: a hit a neighbour explains
-  // (a stray point from its edge) does not stop it.
+  // A hit a neighbour explains (a stray edge point) does not stop a below-run correcting the cell
   if (below_n_[i] == 0 || !attributable(i, z, var, ray)) {
     reset_below(i);
   }
@@ -308,11 +302,10 @@ void ElevationMapper::reset_below(size_t i)
   below_m2_[i] = 0.0f;
 }
 
-// Trace the ray o -> p through the grid (2D DDA) up to carve_end_skip before
-// the hit. Over each cell it crosses, the ray proves the terrain lower than the
-// ray's highest point there: that is the bound (plus margins). A height the
-// ray passes clearly below cannot be there and is removed. The ray's lowest
-// point over the cell confirms any height below it.
+// Trace o -> p (2D DDA) up to carve_end_skip before the hit. Over each crossed cell whose centre
+// the ray passes within carve_center_tolerance, record its highest z + margin (bound) and lowest
+// z (confirmation). carve_clear_rays rays clearly below a height, with no fused hit between, remove
+// it; a ray clearly below a trusted height stops there and returns false.
 bool ElevationMapper::carve(const Eigen::Vector3d & o, const Eigen::Vector3d & p, double range)
 {
   const double Dx = p.x() - o.x(), Dy = p.y() - o.y(), Dz = p.z() - o.z();
@@ -360,9 +353,7 @@ bool ElevationMapper::carve(const Eigen::Vector3d & o, const Eigen::Vector3d & p
   double s_in = s_lo;
   while (s_in < s_hi) {
     const double s_out = std::min({next_sx, next_sy, s_hi});
-    // Only a ray through the middle of the cell says anything about the terrain
-    // at its centre, which is what a 2.5D cell stands for: one that clips a
-    // corner can miss a pad covering the rest.
+    // Only a ray through the cell's middle speaks for its centre (a clipped corner can miss a pad)
     const double cx = cell_x(col) - o.x(), cy = cell_y(row) - o.y();
     const double s_c = std::clamp((cx * Dx + cy * Dy) / (dxy * dxy), s_in, s_out);
     if (std::hypot(s_c * Dx - cx, s_c * Dy - cy) <= p_.carve_center_tolerance) {
@@ -449,8 +440,7 @@ void ElevationMapper::add_foot_contact(double x, double y, double z)
   clear_[i] = 0;
   reset_below(i);
   if (!have_contact_ && p_.start_disk_radius > 0.0) {
-    // The blind zone the robot takes off over: assume level ground at the
-    // foot's height, until the LiDAR says otherwise.
+    // The blind zone the robot takes off over: level ground at the foot's height until seen
     const int n = static_cast<int>(std::ceil(p_.start_disk_radius / p_.resolution)) + 1;
     for (int r = std::max(0, row - n); r <= std::min(rows_ - 1, row + n); ++r) {
       for (int c = std::max(0, col - n); c <= std::min(cols_ - 1, col + n); ++c) {

@@ -90,7 +90,6 @@ public:
   const NavState & state() const {return hist_.empty() ? x0_ : hist_.back().x;}
   // The newest IMU sample (its rate is the body's angular velocity).
   const ImuMeas & last_imu() const {return last_imu_;}
-  int replays() const {return n_replays_;}
 
   // Feed every IMU sample, in time order. Returns true if the state advanced.
   bool add_imu(const ImuMeas & s)
@@ -139,14 +138,6 @@ public:
       return true;
     }
     return apply(m);
-  }
-
-  void reset()
-  {
-    init_ = false;
-    hist_.clear();
-    raw_.clear();
-    pending_.clear();
   }
 
   void propagate(NavState & x, const ImuMeas & s, double dt) const
@@ -242,7 +233,6 @@ private:
         propagate(x, hist_[j].s, hist_[j].s.t - x.t);
         hist_[j].x = x;
       }
-      ++n_replays_;
     } else {
       hist_.back().x = x;  // the pose is at the newest sample
     }
@@ -283,7 +273,6 @@ private:
   std::deque<ImuMeas> raw_;  // samples before the first pose
   std::deque<Pose> pending_;
   ImuMeas last_imu_;
-  int n_replays_ = 0;
 };
 
 }  // namespace hopcopter_perception

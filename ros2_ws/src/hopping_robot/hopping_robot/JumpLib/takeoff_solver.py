@@ -42,10 +42,9 @@ class Takeoff:
     mode:     'push' (the push tops the leg up to the apex), 'leg' (the leg alone overshoots the
               apex: no push, the steep root), 'capped' (the push cap stops short of the apex),
               'pump' (the leg cannot supply the horizontal speed above alpha_min: hop in place)
-    d_out:    the leg's unit takeoff direction; heading, alpha_leg its angles [rad]
+    d_out:    the leg's unit takeoff direction; alpha_leg its elevation [rad]
     v_leg, v_h: leg takeoff speed and its horizontal part [m/s]
-    z_land, z_lift: body z axis at touchdown and at liftoff; tilt: landing tilt [rad];
-              theta_v: angle from -v_in to d_out [rad]
+    z_lift:   body z axis at liftoff
     apex:     apex above the liftoff CoM height of flat ground (leg above the takeoff ground) [m]
     t_push, t_up, t_down: push time, liftoff to apex, apex to the next touchdown [s]
     kick_v, kick_x: horizontal speed [m/s] and distance [m] the tilted push adds (2D vectors)
@@ -186,10 +185,10 @@ class HopModel:
         com_lo = p + L * z_lift[:2]
         land = com_lo + u * T + kx * e - L * z_next[:2]
         v_land = np.array([u[0] + kv * e[0], u[1] + kv * e[1], -g_fall * t_down])
-        return Takeoff(mode=mode, d_out=d_out, heading=math.atan2(d_out[1], d_out[0]),
+        return Takeoff(mode=mode, d_out=d_out,
                        alpha_leg=math.asin(max(-1.0, min(1.0, float(d_out[2])))), v_leg=v_leg,
-                       v_h=v_leg * float(np.linalg.norm(d_out[:2])), z_land=z_land, z_lift=z_lift,
-                       tilt=tilt_of(z_land), theta_v=theta_v, apex=apex, t_push=t_push, t_up=t_up,
+                       v_h=v_leg * float(np.linalg.norm(d_out[:2])), z_lift=z_lift,
+                       apex=apex, t_push=t_push, t_up=t_up,
                        t_down=t_down, kick_v=kv * e, kick_x=kx * e, lift_dx=lift_dx, land=land,
                        v_land=v_land, v_h_need=None)
 
@@ -292,7 +291,10 @@ class HopModel:
     def limit_tilt(self, v_in, d_out, tilt_max):
         """Braking tilt guard (stage 1): if d_out needs a landing tilt above tilt_max, rotate it
         toward continuing the arrival until the tilt fits. Returns (d_out, tilt d_out needed)."""
-        tilt = tilt_of(self.stance(v_in, d_out)[0])
+        # stance()'s landing axis, slerp(a, d, 1 / k2), with its arrival-only part hoisted
+        a = -np.asarray(v_in, dtype=float) / np.linalg.norm(v_in)
+        s = 1.0 / self.k2_at(v_in)
+        tilt = tilt_of(slerp(a, d_out, s))
         if tilt <= tilt_max:
             return np.asarray(d_out, dtype=float), tilt
         v = np.asarray(v_in, dtype=float)
@@ -300,7 +302,7 @@ class HopModel:
         lo, hi = 0.0, 1.0
         for _ in range(30):
             mid = 0.5 * (lo + hi)
-            if tilt_of(self.stance(v_in, slerp(d_out, u_continue, mid))[0]) > tilt_max:
+            if tilt_of(slerp(a, slerp(d_out, u_continue, mid), s)) > tilt_max:
                 lo = mid
             else:
                 hi = mid
@@ -376,6 +378,8 @@ def clearance_apex(field, origin, res, p, target, ground_p, ground_t, gate, max_
     n = max(3, int(math.ceil(X / min(max_step, res / 3.0))) + 1)
     top = max(ground_p, ground_t)
     max_t = -math.inf                        # least tan of the launch angle over all samples
+    px, py = float(p[0]), float(p[1])
+    dx, dy = float(target[0] - p[0]), float(target[1] - p[1])
     exempt = 0.0
     if terrain is not None and start_exempt > 0.0:
         i0 = int(math.floor((p[0] - origin[0]) / res))
@@ -384,9 +388,9 @@ def clearance_apex(field, origin, res, p, target, ground_p, ground_t, gate, max_
             exempt = start_exempt
     for i in range(1, n - 1):
         u = X * i / (n - 1)
-        c = p + (target - p) * (u / X)
-        ci = int(math.floor((c[0] - origin[0]) / res))
-        cj = int(math.floor((c[1] - origin[1]) / res))
+        r = u / X
+        ci = int(math.floor((px + dx * r - origin[0]) / res))
+        cj = int(math.floor((py + dy * r - origin[1]) / res))
         if not (0 <= ci < field.shape[0] and 0 <= cj < field.shape[1]):
             continue
         f = field[ci, cj]

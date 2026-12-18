@@ -7,17 +7,14 @@ from collections import deque
 
 import rclpy
 from rclpy.node import Node
-from tf2_msgs.msg import TFMessage
-from geometry_msgs.msg import PoseStamped, Twist, AccelStamped
-from crazyflie_interfaces.msg import LogDataGeneric, FullState
+from geometry_msgs.msg import PoseStamped, Twist
+from crazyflie_interfaces.msg import LogDataGeneric
 from nav_msgs.msg import Odometry
 import sys
 from scipy.spatial.transform import Rotation
 from hopping_robot.RisLib import standard_pid
 from hopping_robot.RisLib.standard_pid import PidControlRaw
 from hopping_robot.RisLib import IIR2Filter
-from hopping_robot.RisLib.cflog import LoggingCore
-from functools import partial
 from sensor_msgs.msg import Imu, Joy
 from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
@@ -36,11 +33,8 @@ from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSHistoryPolicy, QoSReli
 
 import csv
 import os
-from threading import Thread
 from datetime import datetime
 
-import cflib
-from cflib.crazyflie import Crazyflie
 from cflib.utils import uri_helper
 
 from hopping_robot.JumpLib.jumping_tools import JumpingStateTrackerOnboard

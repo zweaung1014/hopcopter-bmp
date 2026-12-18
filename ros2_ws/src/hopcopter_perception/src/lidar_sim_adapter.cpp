@@ -180,7 +180,6 @@ private:
   struct V3
   {
     double x, y, z;
-    V3 operator+(const V3 & o) const {return {x + o.x, y + o.y, z + o.z};}
     V3 & operator+=(const V3 & o) {x += o.x; y += o.y; z += o.z; return *this;}
     V3 operator/(double d) const {return {x / d, y / d, z / d};}
   };

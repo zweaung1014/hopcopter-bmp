@@ -17,9 +17,11 @@
 // never interrupts a below-run correcting the cell.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <ostream>
 #include <utility>
 #include <vector>
 
@@ -108,7 +110,6 @@ public:
   // A foot contact at (x, y) with ground height z (map frame). The first one
   // also fills the start disk.
   void add_foot_contact(double x, double y, double z);
-  bool have_contact() const {return have_contact_;}
 
   // What the planner reads: the height if confirmed() and not face-only, else NaN.
   double elevation(size_t i) const;
@@ -130,9 +131,8 @@ public:
   long scans() const {return n_scans_;}
   long heights_cleared() const {return n_cleared_;}
   long rays_through_surfaces() const {return n_through_;}
-  long hits_used() const {return n_hits_;}
-  long points_classified() const {return n_points_;}
-  long face_points() const {return n_face_points_;}
+  // Points classified as face points, in percent of all.
+  double face_point_pct() const {return 100.0 * n_face_points_ / std::max(1L, n_points_);}
   long face_hits_ignored() const {return n_face_ignored_;}
   long hits_attributed() const {return n_attributed_;}
   // The last scan's face flags (one per point, 1 = on a face), for diagnostics.
@@ -153,6 +153,9 @@ private:
   // false: the ray passed through a trusted surface (see trusted_hits)
   bool carve(const Eigen::Vector3d & o, const Eigen::Vector3d & p, double range);
   void reset_below(size_t i);
+  // A new estimate for cell i: height z, variance var, fresh hits behind it; the clear count and
+  // the below-run start over.
+  void set_estimate(size_t i, double z, double var, uint16_t fresh);
 
   MapperParams p_;
   int rows_, cols_;
@@ -168,10 +171,24 @@ private:
   std::vector<int> below_n_;
   std::vector<float> below_mean_, below_m2_;
   bool have_contact_ = false;
-  long n_scans_ = 0, n_cleared_ = 0, n_hits_ = 0, n_through_ = 0;
+  long n_scans_ = 0, n_cleared_ = 0, n_through_ = 0;
   long n_points_ = 0, n_face_points_ = 0, n_face_ignored_ = 0, n_attributed_ = 0;
   std::vector<char> ray_ok_, face_;
   std::vector<std::pair<uint64_t, uint32_t>> buckets_;  // (bucket key, point), sorted
 };
+
+// The nearest-rank q-quantile of v (NaN if empty).
+inline double percentile(std::vector<double> v, double q)
+{
+  if (v.empty()) {
+    return std::nan("");
+  }
+  std::sort(v.begin(), v.end());
+  return v[std::min(v.size() - 1, static_cast<size_t>(q * (v.size() - 1) + 0.5))];
+}
+
+// The map's geometry members and its layers as JSON arrays (null = none): elevation, upper_bound,
+// raw, hits, flags, and known if given. The snapshot and mapper_check --json write the rest.
+void write_json_layers(std::ostream & f, const ElevationMapper & m, const std::vector<double> * known);
 
 }  // namespace hopcopter_perception

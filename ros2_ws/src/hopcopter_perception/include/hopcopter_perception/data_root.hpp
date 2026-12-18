@@ -3,10 +3,24 @@
 #pragma once
 
 #include <cstdlib>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 #include <string>
 
 namespace hopcopter_perception
 {
+// Local time as YYYY-mm-dd_HH-MM-SS, for log file names.
+inline std::string wall_stamp()
+{
+  const auto t = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  std::ostringstream s;
+  s << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S");
+  return s.str();
+}
+
 inline std::string data_root()
 {
   const char * dir = std::getenv("HOPCOPTER_DATA_DIR");

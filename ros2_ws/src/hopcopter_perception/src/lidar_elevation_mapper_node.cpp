@@ -12,13 +12,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -39,28 +37,7 @@
 
 using hopcopter_perception::ElevationMapper;
 using hopcopter_perception::MapperParams;
-
-namespace
-{
-std::string wall_stamp()
-{
-  const auto t = std::time(nullptr);
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  std::ostringstream s;
-  s << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S");
-  return s.str();
-}
-
-double percentile(std::vector<double> v, double q)
-{
-  if (v.empty()) {
-    return std::nan("");
-  }
-  std::sort(v.begin(), v.end());
-  return v[std::min(v.size() - 1, static_cast<size_t>(q * (v.size() - 1) + 0.5))];
-}
-}  // namespace
+using hopcopter_perception::percentile;
 
 class LidarElevationMapper : public rclcpp::Node
 {
@@ -86,6 +63,9 @@ public:
     max_scan_rate_ = declare_parameter("max_scan_rate", 11.0);
 
     MapperParams d;
+    auto int_param = [this](const char * name, int def) {
+        return static_cast<int>(declare_parameter(name, static_cast<int64_t>(def)));
+      };
     p_.resolution = declare_parameter("map.resolution", d.resolution);
     p_.size_x = declare_parameter("map.size_x", 0.0);  // 0: the known map's geometry
     p_.size_y = declare_parameter("map.size_y", 0.0);
@@ -102,16 +82,14 @@ public:
     p_.multi_height_noise = declare_parameter("height.multi_height_noise", d.multi_height_noise);
     p_.max_inflated_sigma = declare_parameter("height.max_inflated_sigma", d.max_inflated_sigma);
     p_.contact_sigma = declare_parameter("height.contact_sigma", d.contact_sigma);
-    p_.min_hits = static_cast<int>(declare_parameter("height.min_hits", static_cast<int64_t>(d.min_hits)));
+    p_.min_hits = int_param("height.min_hits", d.min_hits);
     p_.ray_carving = declare_parameter("bound.ray_carving", d.ray_carving);
     p_.carve_max_range = declare_parameter("bound.max_range", d.carve_max_range);
     p_.carve_margin = declare_parameter("bound.margin", d.carve_margin);
     p_.carve_end_skip = declare_parameter("bound.end_skip", d.carve_end_skip);
     p_.carve_clear_margin = declare_parameter("bound.clear_margin", d.carve_clear_margin);
-    p_.carve_clear_rays = static_cast<int>(
-      declare_parameter("bound.clear_rays", static_cast<int64_t>(d.carve_clear_rays)));
-    p_.trusted_hits = static_cast<int>(
-      declare_parameter("bound.trusted_hits", static_cast<int64_t>(d.trusted_hits)));
+    p_.carve_clear_rays = int_param("bound.clear_rays", d.carve_clear_rays);
+    p_.trusted_hits = int_param("bound.trusted_hits", d.trusted_hits);
     p_.carve_center_tolerance = declare_parameter("bound.center_tolerance", d.carve_center_tolerance);
     p_.require_top_confirmation = declare_parameter("confirm.require", d.require_top_confirmation);
     p_.confirm_margin = declare_parameter("confirm.margin", d.confirm_margin);
@@ -124,8 +102,7 @@ public:
     p_.face_min_slope = declare_parameter("face.min_slope", d.face_min_slope);
     p_.edge_attribution = declare_parameter("edge.attribution", d.edge_attribution);
     p_.edge_sigmas = declare_parameter("edge.sigmas", d.edge_sigmas);
-    p_.edge_min_support = static_cast<int>(
-      declare_parameter("edge.min_support", static_cast<int64_t>(d.edge_min_support)));
+    p_.edge_min_support = int_param("edge.min_support", d.edge_min_support);
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -140,7 +117,6 @@ public:
         clouds_.push_back(msg);
         while (clouds_.size() > 30) {
           clouds_.pop_front();
-          ++n_dropped_;
         }
       });
     contact_sub_ = create_subscription<geometry_msgs::msg::PointStamped>(
@@ -165,7 +141,7 @@ public:
 
     std::error_code ec;
     std::filesystem::create_directories(data_dir_, ec);
-    run_stamp_ = wall_stamp();
+    run_stamp_ = hopcopter_perception::wall_stamp();
     RCLCPP_INFO(get_logger(),
       "LiDAR elevation mapper: %s -> %s (%s), heights from hits within %.1f m; %s",
       cloud_topic_.c_str(), out_topic_.c_str(), map_frame_.c_str(), p_.max_update_range,
@@ -341,13 +317,13 @@ private:
       RCLCPP_INFO(get_logger(),
         "%ld scans (%.1f ms mean, %.1f max), %ld contacts, %ld dropped without TF, %ld heights "
         "cleared by rays, %ld rays through surfaces dropped; face points %.1f%% (%ld hits ignored), "
-        "%ld raises credited to a neighbour", m.scans(),
-        scan_ms_sum_ / std::max(1L, m.scans()), scan_ms_max_, n_contacts_, n_no_tf_,
-        m.heights_cleared(), m.rays_through_surfaces(),
-        100.0 * m.face_points() / std::max(1L, m.points_classified()), m.face_hits_ignored(),
-        m.hits_attributed());
+        "%ld raises credited to a neighbour", m.scans(), scanMsMean(), scan_ms_max_, n_contacts_,
+        n_no_tf_, m.heights_cleared(), m.rays_through_surfaces(), m.face_point_pct(),
+        m.face_hits_ignored(), m.hits_attributed());
     }
   }
+
+  double scanMsMean() const {return scan_ms_sum_ / std::max(1L, mapper_->scans());}
 
   // Coverage and error against the known map, one CSV row per publish.
   void score()
@@ -387,11 +363,12 @@ private:
             continue;
           }
           const double d = e - k;
-          if (!near_edge(r, c)) {
+          const bool edge = near_edge(r, c);
+          if (!edge) {
             err.push_back(std::abs(d));
             signed_sum += d;
           }
-          if (d > 0.10) {(near_edge(r, c) ? false_edge : false_flat)++;}
+          if (d > 0.10) {(edge ? false_edge : false_flat)++;}
           if (d < -0.10) {++missed;}
           continue;
         }
@@ -419,10 +396,9 @@ private:
                << unbounded << "," << percentile(err, 0.5) << "," << percentile(err, 0.95) << ","
                << percentile(err, 1.0) << "," << (err.empty() ? NAN : signed_sum / err.size()) << ","
                << false_flat << "," << false_edge << "," << missed << "," << bound_viol << ","
-               << m.heights_cleared() << "," << scan_ms_sum_ / std::max(1L, m.scans()) << ","
-               << scan_ms_max_ << ","
-               << 100.0 * m.face_points() / std::max(1L, m.points_classified()) << ","
-               << m.face_hits_ignored() << "," << m.hits_attributed() << "\n";
+               << m.heights_cleared() << "," << scanMsMean() << "," << scan_ms_max_ << ","
+               << m.face_point_pct() << "," << m.face_hits_ignored() << "," << m.hits_attributed()
+               << "\n";
     score_csv_.flush();
   }
 
@@ -435,27 +411,8 @@ private:
     if (!f) {
       return;
     }
-    auto arr = [&](const char * key, auto getter) {
-        f << "\"" << key << "\": [";
-        for (int i = 0; i < m.rows() * m.cols(); ++i) {
-          const double v = getter(static_cast<size_t>(i));
-          f << (i ? "," : "");
-          if (std::isfinite(v)) {f << v;} else {f << "null";}
-        }
-        f << "],\n";
-      };
-    f << std::setprecision(6) << "{\n\"stamp\": " << last_stamp_.seconds() << ",\n\"scans\": "
-      << m.scans() << ",\n\"origin_x\": " << p_.origin_x << ",\n\"origin_y\": " << p_.origin_y
-      << ",\n\"resolution\": " << p_.resolution << ",\n\"rows\": " << m.rows() << ",\n\"cols\": "
-      << m.cols() << ",\n";
-    arr("elevation", [&](size_t i) {return m.elevation(i);});
-    arr("upper_bound", [&](size_t i) {return m.upper_bound(i);});
-    arr("raw", [&](size_t i) {return m.raw_height(i);});
-    arr("hits", [&](size_t i) {return static_cast<double>(m.hits(i));});
-    arr("flags", [&](size_t i) {return static_cast<double>(m.flags(i));});
-    if (have_known_) {
-      arr("known", [&](size_t i) {return known_[i];});
-    }
+    f << "{\n\"stamp\": " << last_stamp_.seconds() << ",\n\"scans\": " << m.scans() << ",\n";
+    hopcopter_perception::write_json_layers(f, m, have_known_ ? &known_ : nullptr);
     f << "\"format\": 1\n}\n";
   }
 
@@ -470,7 +427,7 @@ private:
   std::vector<geometry_msgs::msg::PointStamped> pending_contacts_;
   std::vector<Eigen::Vector3d> pts_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
-  long n_no_tf_ = 0, n_dropped_ = 0, n_contacts_ = 0, n_published_ = 0, n_snapshots_ = 0;
+  long n_no_tf_ = 0, n_contacts_ = 0, n_published_ = 0, n_snapshots_ = 0;
   double scan_ms_sum_ = 0.0, scan_ms_max_ = 0.0, max_scan_rate_ = 11.0;
   std::deque<double> scan_times_;  // [s] stamps of the scans of the last 2 s
   long n_out_of_order_ = 0;

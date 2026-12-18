@@ -19,7 +19,6 @@
 // order, and diverge (docs/lidar_map_quality_plan.md, Fix 1).
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -49,15 +48,6 @@
 
 namespace
 {
-std::string wall_stamp()
-{
-  const auto t = std::time(nullptr);
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  std::ostringstream s;
-  s << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S");
-  return s.str();
-}
 
 Eigen::Isometry3d to_eigen(const geometry_msgs::msg::Pose & p)
 {
@@ -565,7 +555,7 @@ private:
     if (!csv_.is_open()) {
       std::error_code ec;
       std::filesystem::create_directories(data_dir_, ec);
-      const std::string file = data_dir_ + "/lio_" + wall_stamp() + ".csv";
+      const std::string file = data_dir_ + "/lio_" + hopcopter_perception::wall_stamp() + ".csv";
       csv_.open(file);
       csv_ << "stamp,released,lio_x,lio_y,lio_z,truth_x,truth_y,truth_z,err_x,err_y,err_z,err,"
         "att_err_deg,lio_roll,lio_pitch,lio_yaw,truth_roll,truth_pitch,truth_yaw\n";

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace hopcopter_perception
 {
@@ -14,6 +15,26 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // estimate is wrong (an outlier, a pose jump): the run replaces it. A wall's face never agrees so.
 constexpr int kBelowRun = 30;
 constexpr double kBelowStd = 0.015;
+
+// Insert x into t[0..2], kept ordered by before (the three most extreme values; NaN never enters).
+template<class Before>
+void keep_three(float * t, float x, Before before)
+{
+  if (!before(x, t[2])) {
+    return;
+  }
+  if (before(x, t[1])) {
+    t[2] = t[1];
+    if (before(x, t[0])) {
+      t[1] = t[0];
+      t[0] = x;
+    } else {
+      t[1] = x;
+    }
+  } else {
+    t[2] = x;
+  }
+}
 }
 
 ElevationMapper::ElevationMapper(const MapperParams & p)
@@ -152,15 +173,28 @@ void ElevationMapper::classify_faces(const std::vector<Eigen::Vector3d> & points
   const double r2 = p_.face_radius * p_.face_radius;
   const double s2 = p_.face_min_slope * p_.face_min_slope;
   long n_face = 0;
-  for (size_t k = 0; k < n; ++k) {
-    const Eigen::Vector3d & a = points[k];
-    bool face = false;
-    for (int dx = -1; dx <= 1 && !face; ++dx) {
-      for (int dy = -1; dy <= 1 && !face; ++dy) {
-        const uint64_t key = key_of(a.x(), a.y(), dx, dy);
-        auto it = std::lower_bound(buckets_.begin(), buckets_.end(),
-            std::make_pair(key, uint32_t{0}));
-        for (; it != buckets_.end() && it->first == key; ++it) {
+  using It = decltype(buckets_)::const_iterator;
+  std::pair<It, It> nb[9];  // the nine neighbour buckets' entries, in (dx, dy) order
+  // A bucket's points share its key, so they share the nine neighbour keys (only the low 32 bits
+  // of each index count): look those up once per bucket.
+  for (size_t lo = 0, hi; lo < n; lo = hi) {
+    for (hi = lo + 1; hi < n && buckets_[hi].first == buckets_[lo].first; ++hi) {}
+    const Eigen::Vector3d & a0 = points[buckets_[lo].second];
+    for (int dx = -1, q = 0; dx <= 1; ++dx) {
+      for (int dy = -1; dy <= 1; ++dy, ++q) {
+        const uint64_t key = key_of(a0.x(), a0.y(), dx, dy);
+        It it = std::lower_bound(buckets_.cbegin(), buckets_.cend(), std::make_pair(key, uint32_t{0}));
+        It end = it;
+        for (; end != buckets_.cend() && end->first == key; ++end) {}
+        nb[q] = {it, end};
+      }
+    }
+    for (size_t j = lo; j < hi; ++j) {
+      const uint32_t k = buckets_[j].second;
+      const Eigen::Vector3d & a = points[k];
+      bool face = false;
+      for (int q = 0; q < 9 && !face; ++q) {
+        for (It it = nb[q].first; it != nb[q].second; ++it) {
           const Eigen::Vector3d & b = points[it->second];
           const double dz = std::abs(a.z() - b.z());
           if (dz < p_.face_min_dz || dz > p_.face_max_dz) {
@@ -174,9 +208,9 @@ void ElevationMapper::classify_faces(const std::vector<Eigen::Vector3d> & points
           }
         }
       }
+      face_[k] = face;
+      n_face += face;
     }
-    face_[k] = face;
-    n_face += face;
   }
   n_points_ += static_cast<long>(n);
   n_face_points_ += n_face;
@@ -214,14 +248,9 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
     }
   } else if (flags_[i] & kFace) {
     // The cell's first ground hit replaces what only faces said.
-    ++n_hits_;
     ++hits_[i];
-    h_[i] = z;
-    var_[i] = var;
     flags_[i] &= static_cast<uint8_t>(~kFace);
-    fresh_[i] = 1;
-    clear_[i] = 0;
-    reset_below(i);
+    set_estimate(i, z, var, 1);
     return;
   }
   if (!std::isnan(h_[i]) && !(flags_[i] & (kAssumed | kContact)) &&
@@ -234,18 +263,13 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
     ++n_attributed_;
     return;
   }
-  ++n_hits_;
   ++hits_[i];
   if (std::isnan(h_[i]) || (flags_[i] & kAssumed)) {
-    h_[i] = z;
-    var_[i] = var;
     flags_[i] &= static_cast<uint8_t>(~kAssumed);
     if (face) {
       flags_[i] |= kFace;
     }
-    fresh_[i] = 1;
-    clear_[i] = 0;
-    reset_below(i);
+    set_estimate(i, z, var, 1);
     return;
   }
   const double d = z - h_[i];
@@ -253,11 +277,7 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
   if (d > p_.mahalanobis_threshold * s) {
     // A higher surface replaces the estimate, unless that is a foot contact
     if (!(flags_[i] & kContact)) {
-      h_[i] = z;
-      var_[i] = var;
-      fresh_[i] = 1;
-      clear_[i] = 0;
-      reset_below(i);
+      set_estimate(i, z, var, 1);
     }
     return;
   }
@@ -273,11 +293,8 @@ void ElevationMapper::hit(size_t i, double z, double var, bool face, const HitRa
     below_mean_[i] += static_cast<float>(delta / n);
     below_m2_[i] += static_cast<float>(delta * (z - below_mean_[i]));
     if (n >= kBelowRun && below_m2_[i] / (n - 1) < kBelowStd * kBelowStd) {
-      h_[i] = below_mean_[i];
-      var_[i] = std::max(static_cast<double>(below_m2_[i]) / (n - 1) / n, var / n);
-      fresh_[i] = static_cast<uint16_t>(n);
-      clear_[i] = 0;
-      reset_below(i);
+      set_estimate(i, below_mean_[i], std::max(static_cast<double>(below_m2_[i]) / (n - 1) / n, var / n),
+        static_cast<uint16_t>(n));
     }
     return;
   }
@@ -300,6 +317,15 @@ void ElevationMapper::reset_below(size_t i)
   below_n_[i] = 0;
   below_mean_[i] = 0.0f;
   below_m2_[i] = 0.0f;
+}
+
+void ElevationMapper::set_estimate(size_t i, double z, double var, uint16_t fresh)
+{
+  h_[i] = z;
+  var_[i] = var;
+  fresh_[i] = fresh;
+  clear_[i] = 0;
+  reset_below(i);
 }
 
 // Trace o -> p (2D DDA) up to carve_end_skip before the hit. Over each crossed cell whose centre
@@ -350,62 +376,31 @@ bool ElevationMapper::carve(const Eigen::Vector3d & o, const Eigen::Vector3d & p
   }
   // The bound's margin grows with the attitude error's lever arm.
   const double margin = p_.carve_margin + 2.0 * range * p_.attitude_sigma;
+  const double tol = p_.carve_center_tolerance;
+  // hypot(ex, ey) >= max(|ex|, |ey|), within its error: a component past this cannot pass
+  const double tol_axis = tol * (1.0 + 1e-6);
   double s_in = s_lo;
   while (s_in < s_hi) {
     const double s_out = std::min({next_sx, next_sy, s_hi});
     // Only a ray through the cell's middle speaks for its centre (a clipped corner can miss a pad)
     const double cx = cell_x(col) - o.x(), cy = cell_y(row) - o.y();
     const double s_c = std::clamp((cx * Dx + cy * Dy) / (dxy * dxy), s_in, s_out);
-    if (std::hypot(s_c * Dx - cx, s_c * Dy - cy) <= p_.carve_center_tolerance) {
+    const double ex = s_c * Dx - cx, ey = s_c * Dy - cy;
+    if (std::abs(ex) <= tol_axis && std::abs(ey) <= tol_axis && std::hypot(ex, ey) <= tol) {
       const double za = o.z() + s_in * Dz, zb = o.z() + s_out * Dz;
       const double z_top = std::max(za, zb), z_low = std::min(za, zb);
       const size_t i = index(row, col);
-      if (!std::isnan(h_[i]) && h_[i] > z_top + p_.carve_clear_margin &&
-        (flags_[i] & kContact || (fresh_[i] >= p_.trusted_hits && top_seen(i))))
-      {
+      const bool clearly_below = h_[i] > z_top + p_.carve_clear_margin;  // false for NaN
+      if (clearly_below && (flags_[i] & kContact || (fresh_[i] >= p_.trusted_hits && top_seen(i)))) {
         ++n_through_;
         return false;  // through a surface it should have hit: carve nothing past it
       }
       // keep the three lowest bounds and the three highest passes
-      float b = static_cast<float>(z_top + margin);
-      float * u = &ub_[3 * i];
-      if (b < u[2]) {
-        if (b < u[1]) {
-          u[2] = u[1];
-          if (b < u[0]) {
-            u[1] = u[0];
-            u[0] = b;
-          } else {
-            u[1] = b;
-          }
-        } else {
-          u[2] = b;
-        }
-      }
-      float a = static_cast<float>(z_low);
-      float * v = &over_[3 * i];
-      if (a > v[2]) {
-        if (a > v[1]) {
-          v[2] = v[1];
-          if (a > v[0]) {
-            v[1] = v[0];
-            v[0] = a;
-          } else {
-            v[1] = a;
-          }
-        } else {
-          v[2] = a;
-        }
-      }
-      if (!std::isnan(h_[i]) && !(flags_[i] & kContact) &&
-        h_[i] > z_top + p_.carve_clear_margin && ++clear_[i] >= p_.carve_clear_rays)
-      {
-        h_[i] = kNaN;
-        var_[i] = kInf;
+      keep_three(&ub_[3 * i], static_cast<float>(z_top + margin), std::less<float>());
+      keep_three(&over_[3 * i], static_cast<float>(z_low), std::greater<float>());
+      if (!(flags_[i] & kContact) && clearly_below && ++clear_[i] >= p_.carve_clear_rays) {
         flags_[i] &= static_cast<uint8_t>(~(kAssumed | kFace));
-        fresh_[i] = 0;
-        clear_[i] = 0;
-        reset_below(i);
+        set_estimate(i, kNaN, kInf, 0);
         ++n_cleared_;
       }
     }
@@ -455,6 +450,30 @@ void ElevationMapper::add_foot_contact(double x, double y, double z)
     }
   }
   have_contact_ = true;
+}
+
+void write_json_layers(std::ostream & f, const ElevationMapper & m, const std::vector<double> * known)
+{
+  const auto & p = m.params();
+  auto arr = [&](const char * key, auto getter) {
+      f << "\"" << key << "\": [";
+      for (int i = 0; i < m.rows() * m.cols(); ++i) {
+        const double v = getter(static_cast<size_t>(i));
+        f << (i ? "," : "");
+        if (std::isfinite(v)) {f << v;} else {f << "null";}
+      }
+      f << "],\n";
+    };
+  f << "\"origin_x\": " << p.origin_x << ",\n\"origin_y\": " << p.origin_y << ",\n\"resolution\": "
+    << p.resolution << ",\n\"rows\": " << m.rows() << ",\n\"cols\": " << m.cols() << ",\n";
+  arr("elevation", [&](size_t i) {return m.elevation(i);});
+  arr("upper_bound", [&](size_t i) {return m.upper_bound(i);});
+  arr("raw", [&](size_t i) {return m.raw_height(i);});
+  arr("hits", [&](size_t i) {return static_cast<double>(m.hits(i));});
+  arr("flags", [&](size_t i) {return static_cast<double>(m.flags(i));});
+  if (known) {
+    arr("known", [&](size_t i) {return (*known)[i];});
+  }
 }
 
 }  // namespace hopcopter_perception

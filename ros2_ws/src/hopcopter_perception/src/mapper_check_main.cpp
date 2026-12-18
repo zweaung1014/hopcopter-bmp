@@ -34,6 +34,7 @@
 
 using hopcopter_perception::ElevationMapper;
 using hopcopter_perception::MapperParams;
+using hopcopter_perception::percentile;
 
 namespace
 {
@@ -92,12 +93,15 @@ public:
         if (x >= s.origin_x && x < s.origin_x + s.size_x && y >= s.origin_y &&
           y < s.origin_y + s.size_y)
         {
-          z = std::min(elevation_map_publisher::world_z(sc, x, y), kTallCap);
+          z = std::min(elevation_map_publisher::world_z(sc, x, y, 0.0, {}, s.origin_x, s.origin_y),
+            kTallCap);
         }
         if (i == 0 || j == 0 || i == nx_ - 1 || j == ny_ - 1) {
           z = 1.2;
         }
-        z_[static_cast<size_t>(j) * nx_ + i] = static_cast<float>(z);
+        float & zf = z_[static_cast<size_t>(j) * nx_ + i];
+        zf = static_cast<float>(z);
+        z_max_ = std::max(z_max_, static_cast<double>(zf));
       }
     }
   }
@@ -128,7 +132,7 @@ public:
         return true;
       }
       t_prev = t;
-      if (p.z() > kTallCap + 0.5 && u.z() >= 0.0) {
+      if (p.z() > z_max_ && u.z() >= 0.0) {
         return false;  // above everything and climbing
       }
     }
@@ -139,6 +143,7 @@ private:
   double x0_, y0_, res_ = 0.01;
   int nx_, ny_;
   std::vector<float> z_;
+  double z_max_ = -INFINITY;  // the highest terrain
 };
 
 struct Pose
@@ -156,18 +161,17 @@ std::vector<Pose> trajectory(const std::string & sc, const World & w)
   const double spawn_z = (sc == "lilypads" || sc == "slanted_pads") ? 3.4 : 1.34128;
   struct Hop {Eigen::Vector2d a, b; double ga, gb, apex;};
   std::vector<Hop> hops;
-  auto ground = [&](double x, double y) {return w.z(x, y);};
   const Eigen::Vector2d p0(0.0, 0.0);
   for (int k = 0; k < 6; ++k) {
-    hops.push_back({p0, p0, ground(0, 0), ground(0, 0), 0.8});
+    hops.push_back({p0, p0, w.z(0, 0), w.z(0, 0), 0.8});
   }
   for (size_t i = 1; i < plan.size(); ++i) {
     const Eigen::Vector2d a(plan[i - 1].x, plan[i - 1].y), b(plan[i].x, plan[i].y);
-    hops.push_back({i == 1 ? p0 : a, b, ground(a.x(), a.y()), ground(b.x(), b.y()), plan[i].apex});
+    hops.push_back({i == 1 ? p0 : a, b, w.z(a.x(), a.y()), w.z(b.x(), b.y()), plan[i].apex});
   }
   const Eigen::Vector2d g(plan.back().x, plan.back().y);
   for (int k = 0; k < 4; ++k) {
-    hops.push_back({g, g, ground(g.x(), g.y()), ground(g.x(), g.y()), 0.8});
+    hops.push_back({g, g, w.z(g.x(), g.y()), w.z(g.x(), g.y()), 0.8});
   }
 
   // Piecewise timeline: hold 1 s, drop, then each hop (rise + fall).
@@ -177,14 +181,12 @@ std::vector<Pose> trajectory(const std::string & sc, const World & w)
   for (; t < 1.0 - 1e-9; t += dt) {
     out.push_back({{0.0, 0.0, spawn_z}, false, {}});
   }
-  const double z_td0 = ground(0, 0) + kLeg;
+  const double z_td0 = w.z(0, 0) + kLeg;
   const double t_drop = std::sqrt(2.0 * (spawn_z - z_td0) / kG);
   double t0 = t;  // segment start
   auto add_until = [&](double t_end, auto && pos_at) {
-      bool first = true;
       for (; t < t_end - 1e-9; t += dt) {
         out.push_back({pos_at(t), false, {}});
-        (void)first;
       }
     };
   add_until(t0 + t_drop, [&](double tt) {
@@ -193,7 +195,7 @@ std::vector<Pose> trajectory(const std::string & sc, const World & w)
     });
   t0 += t_drop;
   bool pending_td = true;
-  Eigen::Vector3d td_foot(0.0, 0.0, ground(0, 0));
+  Eigen::Vector3d td_foot(0.0, 0.0, w.z(0, 0));
   size_t n_hop = 0;
   for (const auto & h : hops) {
     if (n_hop++ == 6 && !out.empty()) {
@@ -222,16 +224,6 @@ std::vector<Pose> trajectory(const std::string & sc, const World & w)
   return out;
 }
 
-double percentile(std::vector<double> v, double q)
-{
-  if (v.empty()) {
-    return NAN;
-  }
-  std::sort(v.begin(), v.end());
-  const size_t k = std::min(v.size() - 1, static_cast<size_t>(q * (v.size() - 1) + 0.5));
-  return v[k];
-}
-
 // "rows cols resolution origin_x origin_y", then the elevation and the upper_bound, row by row
 // (row = y), nan where there is none
 void write_map(const std::string & file, const ElevationMapper & m)
@@ -258,25 +250,8 @@ void write_json(
   const std::vector<double> & truth, const std::vector<Pose> & traj)
 {
   std::ofstream f(file);
-  const auto & p = m.params();
-  auto arr = [&](const char * key, auto getter) {
-      f << "\"" << key << "\": [";
-      for (int i = 0; i < m.rows() * m.cols(); ++i) {
-        const double v = getter(static_cast<size_t>(i));
-        f << (i ? "," : "");
-        if (std::isfinite(v)) {f << v;} else {f << "null";}
-      }
-      f << "],\n";
-    };
-  f << "{\n\"scenario\": \"" << sc << "\",\n\"origin_x\": " << p.origin_x << ",\n\"origin_y\": "
-    << p.origin_y << ",\n\"resolution\": " << p.resolution << ",\n\"rows\": " << m.rows()
-    << ",\n\"cols\": " << m.cols() << ",\n";
-  arr("elevation", [&](size_t i) {return m.elevation(i);});
-  arr("upper_bound", [&](size_t i) {return m.upper_bound(i);});
-  arr("raw", [&](size_t i) {return m.raw_height(i);});
-  arr("hits", [&](size_t i) {return static_cast<double>(m.hits(i));});
-  arr("flags", [&](size_t i) {return static_cast<double>(m.flags(i));});
-  arr("known", [&](size_t i) {return truth[i];});
+  f << "{\n\"scenario\": \"" << sc << "\",\n";
+  hopcopter_perception::write_json_layers(f, m, &truth);
   f << "\"trajectory\": [";
   for (size_t i = 0; i < traj.size(); ++i) {
     f << (i ? "," : "") << "[" << traj[i].base.x() << "," << traj[i].base.y() << "," <<
@@ -310,8 +285,7 @@ std::pair<int, int> plan_coverage(const ElevationMapper & m, const std::vector<W
 
 struct Result
 {
-  bool pass = true;
-  std::vector<std::string> fails;
+  std::vector<std::string> fails;  // none: a pass
 };
 
 Result check(
@@ -344,6 +318,18 @@ Result check(
   std::normal_distribution<double> noise(0.0, 0.02), att(0.0, pose_noise_deg * kDeg);
   double ms = 0.0;
   std::vector<Eigen::Vector3d> pts;
+  // The terrain range under a cell's footprint (1 cm samples): a cell may read anything in it
+  auto footprint = [&](int r, int c, double & lo, double & hi) {
+      lo = INFINITY;
+      hi = -INFINITY;
+      for (int a = 0; a < 10; ++a) {
+        for (int b = 0; b < 10; ++b) {
+          const double z = w.z(m.cell_x(c) + (a - 4.5) * 0.01, m.cell_y(r) + (b - 4.5) * 0.01);
+          lo = std::min(lo, z);
+          hi = std::max(hi, z);
+        }
+      }
+    };
   // Cells reading more than 5 cm above every terrain under them (see the scoring below).
   auto count_phantoms = [&]() {
       int n = 0;
@@ -354,12 +340,8 @@ Result check(
           if (std::isnan(e) || (m.flags(i) & (ElevationMapper::kAssumed | ElevationMapper::kContact))) {
             continue;
           }
-          double hi = -INFINITY;
-          for (int a = 0; a < 10; ++a) {
-            for (int b = 0; b < 10; ++b) {
-              hi = std::max(hi, w.z(m.cell_x(c) + (a - 4.5) * 0.01, m.cell_y(r) + (b - 4.5) * 0.01));
-            }
-          }
+          double lo, hi;
+          footprint(r, c, lo, hi);
           if (e > hi + 0.05) {
             ++n;
             if (verbose) {
@@ -466,18 +448,6 @@ Result check(
       }
     }
   }
-  // The terrain range under a cell's footprint (1 cm samples): a cell may read anything in it
-  auto footprint = [&](int r, int c, double & lo, double & hi) {
-      lo = INFINITY;
-      hi = -INFINITY;
-      for (int a = 0; a < 10; ++a) {
-        for (int b = 0; b < 10; ++b) {
-          const double z = w.z(m.cell_x(c) + (a - 4.5) * 0.01, m.cell_y(r) + (b - 4.5) * 0.01);
-          lo = std::min(lo, z);
-          hi = std::max(hi, z);
-        }
-      }
-    };
   int phantom = 0, sunken = 0;
   double worst_phantom = 0.0, worst_sunken = 0.0;
   std::vector<double> err_flat;  // cells whose footprint is one flat surface
@@ -518,13 +488,14 @@ Result check(
         if (hi - lo < 0.005) {err_flat.push_back(std::abs(e - lo));}
         const double tc = std::min(tz, kTallCap);
         const double d = e - tc;
+        const bool edge = near_edge(r, c);
         if (std::isfinite(tz)) {
           err_all.push_back(std::abs(d));
-          if (!near_edge(r, c)) {err.push_back(std::abs(d));}
+          if (!edge) {err.push_back(std::abs(d));}
         }
-        if (d > 0.10) {(near_edge(r, c) ? false_edge : false_flat)++;}
+        if (d > 0.10) {(edge ? false_edge : false_flat)++;}
         if (d < -0.10) {++missed;}
-        if (std::abs(d) > 0.10 && !near_edge(r, c)) {
+        if (std::abs(d) > 0.10 && !edge) {
           ++far_err;
           if (verbose) {
             std::printf("  far error at (%.2f, %.2f): measured %.3f, truth %.3f, hits %u\n",
@@ -559,7 +530,7 @@ Result check(
 
   Result res;
   auto fail = [&](bool bad, const std::string & why) {
-      if (bad) {res.pass = false; res.fails.push_back(why);}
+      if (bad) {res.fails.push_back(why);}
     };
   fail(!(med <= 0.02), "median error away from edges > 2 cm");
   fail(!(p95 <= 0.05), "95th percentile error away from edges > 5 cm");
@@ -571,7 +542,7 @@ Result check(
 
   std::printf("== %s (%zu scans, mapper %.1f ms/scan; face points %.1f%%, %ld face hits ignored, "
     "%ld raises credited to a neighbour)\n", sc.c_str(), traj.size(), ms / traj.size(),
-    100.0 * m.face_points() / std::max(1L, m.points_classified()), m.face_hits_ignored(),
+    m.face_point_pct(), m.face_hits_ignored(),
     m.hits_attributed());
   std::printf("  points on flat terrain taken for face points: %.2f%% of %ld sampled\n",
     100.0 * flat_faces / std::max(1L, flat_pts), flat_pts);
@@ -643,8 +614,8 @@ int main(int argc, char ** argv)
     }
     const auto r = check(sc, pose_noise, shift, face_filter, edge_attribution, map_dir, json_dir,
       verbose);
-    failures += !r.pass;
-    summary.push_back(sc + ": " + (r.pass ? "pass" : "FAIL"));
+    failures += !r.fails.empty();
+    summary.push_back(sc + ": " + (r.fails.empty() ? "pass" : "FAIL"));
   }
   std::printf("\n== Summary (pose attitude noise %.2f deg, lattice shift %.3f m, face filter %s, "
     "edge attribution %s)\n", pose_noise, shift, face_filter ? "on" : "off",

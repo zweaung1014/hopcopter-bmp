@@ -6,11 +6,9 @@ points (data/data_hopcopter*/) on the XY plane, +x up and +y left.
 Usage: python graph_results.py [--offset N]    # N: skip the N newest files
 """
 
-import sys
 import os
 import glob
 import argparse
-import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
@@ -19,14 +17,6 @@ REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 RRT_STAR_DIR = os.path.join(REPO_ROOT, "data", "data_rrt_star")
 HOPCOPTER_DIR = os.path.join(REPO_ROOT, "data", "data_hopcopter")
 HOPCOPTER_NO_LOCAL_DIR = os.path.join(REPO_ROOT, "data", "data_hopcopter_no_local")
-
-
-def latest_csv(directory: str) -> str:
-    """Return the path to the most recently modified .csv in *directory*."""
-    csvs = glob.glob(os.path.join(directory, "*.csv"))
-    if not csvs:
-        raise FileNotFoundError(f"No CSV files found in {directory}")
-    return max(csvs, key=os.path.getmtime)
 
 
 def latest_n_csvs(directory: str, n: int = 2, offset: int = 0) -> list:
@@ -73,38 +63,22 @@ def main():
 
     fig, ax = plt.subplots(figsize=(10, 8))
 
-    # --- RRT* paths ---
-    try:
-        rrt_files = latest_n_csvs(RRT_STAR_DIR, 1, offset)
-        for i, f in enumerate(rrt_files):
-            print(f"RRT* file [{i}]: {f}")
-            rrt_df = load_xy(f)
-            plot_path(ax, rrt_df, label="RRT*" if i == 0 else "_nolegend_",
-                      color="red", marker="o")
-    except FileNotFoundError:
-        print("No RRT* CSV found; skipping.")
-
-    # --- Hopcopter landing points ---
-    try:
-        hop_files = latest_n_csvs(HOPCOPTER_DIR, 1, offset)
-        for i, f in enumerate(hop_files):
-            print(f"Hopcopter file [{i}]: {f}")
-            hop_df = load_hopcopter_xy(f)
-            plot_path(ax, hop_df, label="RRT* + landing point selection" if i == 0 else "_nolegend_",
-                      color="green", marker="s")
-    except FileNotFoundError:
-        print("No hopcopter CSV found; skipping.")
-
-    # --- Hopcopter NO local planner ---
-    try:
-        hop_nl_files = latest_n_csvs(HOPCOPTER_NO_LOCAL_DIR, 1, offset)
-        for i, f in enumerate(hop_nl_files):
-            print(f"Hopcopter no-local file [{i}]: {f}")
-            hop_nl_df = load_hopcopter_xy(f)
-            plot_path(ax, hop_nl_df, label="RRT* only" if i == 0 else "_nolegend_",
-                      color="black", marker="s")
-    except FileNotFoundError:
-        print("No hopcopter_no_local CSV found; skipping.")
+    # (directory, loader, legend label, color, marker, file-print name, missing-print name)
+    sources = [
+        (RRT_STAR_DIR, load_xy, "RRT*", "red", "o", "RRT* file", "RRT*"),
+        (HOPCOPTER_DIR, load_hopcopter_xy, "RRT* + landing point selection", "green", "s",
+         "Hopcopter file", "hopcopter"),
+        (HOPCOPTER_NO_LOCAL_DIR, load_hopcopter_xy, "RRT* only", "black", "s",
+         "Hopcopter no-local file", "hopcopter_no_local"),
+    ]
+    for directory, load, label, color, marker, name, missing in sources:
+        try:
+            for i, f in enumerate(latest_n_csvs(directory, 1, offset)):
+                print(f"{name} [{i}]: {f}")
+                plot_path(ax, load(f), label=label if i == 0 else "_nolegend_",
+                          color=color, marker=marker)
+        except FileNotFoundError:
+            print(f"No {missing} CSV found; skipping.")
 
     # The old test_obstacle: a 0.15 m box at (0.5, -0.2), inflated by the removed RRT*'s robot
     # radius, 0.35 m

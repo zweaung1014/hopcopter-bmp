@@ -32,13 +32,7 @@ std::vector<std::pair<int, int>> frontier_candidates(
       }
     }
   }
-  std::vector<uint8_t> obstacle(standable.size(), 0);
-  for (int r = 0; r < R; ++r) {
-    for (int c = 0; c < C; ++c) {
-      obstacle[idx(r, c)] = map.at(r, c) == Map2D5::OBSTACLE;
-    }
-  }
-  const auto near_obstacle = map.dilate_bool(obstacle, p.obstacle_margin);
+  const auto near_obstacle = map.dilate_bool(map.obstacle_mask(), p.obstacle_margin);
   std::vector<uint8_t> seen(standable.size(), 0);
   std::deque<std::pair<int, int>> open;
   const auto [rs, cs] = map.world_to_grid(start.first, start.second);
@@ -68,16 +62,48 @@ std::vector<std::pair<int, int>> frontier_candidates(
       return std::hypot(x - goal.first, y - goal.second);
     };
   const double d_start = std::hypot(start.first - goal.first, start.second - goal.second);
-  std::vector<std::pair<int, int>> out;
+  // (distance to the goal, cell), nearest first; ties keep the flood's order
+  std::vector<std::pair<double, std::pair<int, int>>> kept;
   for (const auto & rc : reached) {
-    if (dist(rc.first, rc.second) <= d_start - p.min_progress && !near_obstacle[idx(rc.first, rc.second)]) {
-      out.push_back(rc);
+    const double d = dist(rc.first, rc.second);
+    if (d <= d_start - p.min_progress && !near_obstacle[idx(rc.first, rc.second)]) {
+      kept.emplace_back(d, rc);
     }
   }
-  std::stable_sort(out.begin(), out.end(), [&](const auto & a, const auto & b) {
-      return dist(a.first, a.second) < dist(b.first, b.second);
+  std::stable_sort(kept.begin(), kept.end(), [](const auto & a, const auto & b) {
+      return a.first < b.first;
     });
+  std::vector<std::pair<int, int>> out;
+  out.reserve(kept.size());
+  for (const auto & k : kept) {out.push_back(k.second);}
   return out;
+}
+
+std::vector<std::pair<double, double>> search_targets(
+  const Map2D5 & map, const std::vector<uint8_t> & standable,
+  std::pair<double, double> start, std::pair<double, double> goal, int attempts,
+  const FrontierParams & p)
+{
+  const auto [rg, cg] = map.world_to_grid(goal.first, goal.second);
+  const bool goal_standable = standable[static_cast<size_t>(rg) * map.cols() + cg];
+  std::vector<std::pair<double, double>> targets;
+  if (goal_standable) {
+    targets.push_back(goal);
+  }
+  for (const auto & [r, c] : frontier_candidates(map, standable, start, goal, p)) {
+    if (static_cast<int>(targets.size()) >= (goal_standable ? 1 : 0) + attempts) {
+      break;
+    }
+    const auto xy = map.grid_to_world(r, c);
+    bool apart = true;
+    for (const auto & t : targets) {
+      apart = apart && std::hypot(t.first - xy.first, t.second - xy.second) >= 0.5;
+    }
+    if (apart && !(r == rg && c == cg)) {
+      targets.push_back(xy);
+    }
+  }
+  return targets;
 }
 
 }  // namespace ballistic

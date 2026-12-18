@@ -123,10 +123,10 @@ public:
   long n_push_rejects() const {return n_push_rejects_;}
   // momentum_aware: the path's re-check with exact arrival directions failed (plan() -> nullopt)
   bool recheck_failed() const {return recheck_failed_;}
-  double path_cost() const {return path_cost_;}
   double v_g_initial() const {return v_g_initial_;}
-  std::pair<int, int> start_cell() const {return start_cell_;}
-  std::pair<int, int> goal_cell() const {return goal_cell_;}
+  // The map's standable mask and inflated field, as the search uses them
+  const std::vector<uint8_t> & standable() const {return standable_;}
+  const std::vector<double> & inflated() const {return inflated_;}
 
   // Hops the search would take from the start (validate_params' probe).
   size_t first_hop_count();
@@ -141,6 +141,10 @@ private:
 
   int speed_bin_index(double v_g) const;
   uint64_t make_state(int row, int col, int bin) const;
+  // A state's (row, col); a cell's key in states; a cell's index in the per-cell vectors
+  std::pair<int, int> cell_of(uint64_t state) const;
+  uint64_t cell_key(int row, int col) const;
+  size_t idx(int row, int col) const;
 
   double heuristic(int row, int col) const;
   // clearance_start_exempt if the takeoff cell lies inside the inflation, else 0
@@ -150,18 +154,31 @@ private:
   template<typename Visit>
   void for_each_target(int row, int col, double hop_radius, Visit && visit) const;
   void generate_hop_neighbors(uint64_t state, std::vector<Neighbor> & out);
-  std::optional<std::pair<double, Hop>> validate_and_cost(
+  std::optional<Hop> validate_hop(
     int cur_row, int cur_col, double current_z, int nb_row, int nb_col,
-    double v_g_in);
-  double edge_cost(
-    int cur_row, int cur_col, int nb_row, int nb_col, const Hop & hop) const;
+    double v_g_in, double hop_radius);
+  // bin: the successor's speed bin
+  double edge_cost(const Hop & hop, int bin) const;
 
   // momentum_aware search
   std::optional<std::vector<std::pair<double, double>>> plan_momentum();
   // arrival: the hop that reached state, or nullptr for the start
   void momentum_neighbors(uint64_t state, const Hop * arrival, std::vector<Neighbor> & out);
-  std::optional<Interval> momentum_interval(
-    int cur_row, int cur_col, double current_z, int nb_row, int nb_col, double v_g_in);
+  // An expansion's takeoff cell, and what every hop from it shares
+  struct Takeoff
+  {
+    int row, col;
+    double x, y, z;  // cell centre and ground
+    double exempt;   // start_exempt(row, col, z)
+    double v_leg;    // sqrt(eta) v_g_in
+  };
+  // A landing the momentum search accepts: its alpha interval, and the hop's geometry
+  struct Landing
+  {
+    Interval alpha;
+    double x, y, X, Z, heading;
+  };
+  std::optional<Landing> momentum_interval(const Takeoff & t, int nb_row, int nb_col);
   Vec3 arrival_velocity(const Hop * arrival, double v_g_in) const;
   std::vector<std::pair<double, double>> reconstruct(
     uint64_t state,
@@ -173,11 +190,15 @@ private:
   PlannerParams p_;
   double v_g_initial_;
   std::pair<int, int> start_cell_, goal_cell_;
+  double goal_x_, goal_y_;  // the goal cell's centre
 
   // Precomputed once per planner, like the Python constructor.
   std::vector<uint8_t> standable_;
   std::vector<Normal> normals_;
   std::vector<double> inflated_;
+  // for_each_target's visited cells: those stamped with the current epoch
+  mutable std::vector<uint32_t> visit_;
+  mutable uint32_t epoch_ = 0;
 
   std::vector<Hop> path_hops_;
   std::vector<Stance> path_stances_;
@@ -187,7 +208,6 @@ private:
   long n_tilt_rejects_ = 0;
   long n_push_rejects_ = 0;
   bool recheck_failed_ = false;
-  double path_cost_ = 0.0;
 };
 
 }  // namespace ballistic

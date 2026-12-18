@@ -62,23 +62,17 @@ void Map2D5::paint_region(
   }
 }
 
-void Map2D5::set_obstacle_region(double x_min, double y_min, double x_max, double y_max)
+std::vector<uint8_t> Map2D5::obstacle_mask() const
 {
-  // Python: inclusive cell-index box from world_to_grid of both corners.
-  auto [r_min, c_min] = world_to_grid(x_min, y_min);
-  auto [r_max, c_max] = world_to_grid(x_max, y_max);
-  for (int r = r_min; r <= r_max; ++r) {
-    for (int c = c_min; c <= c_max; ++c) {
-      at(r, c) = OBSTACLE;
-    }
-  }
+  std::vector<uint8_t> obs(grid_.size());
+  for (size_t i = 0; i < grid_.size(); ++i) {obs[i] = grid_[i] == OBSTACLE;}
+  return obs;
 }
 
 std::vector<uint8_t> Map2D5::steep_mask(double min_grade, bool finite_only) const
 {
   const size_t n = grid_.size();
-  std::vector<uint8_t> obs(n);
-  for (size_t i = 0; i < n; ++i) {obs[i] = grid_[i] == OBSTACLE;}
+  const std::vector<uint8_t> obs = obstacle_mask();
 
   std::vector<uint8_t> mask(n, 0);
   if (!finite_only) {mask = obs;}
@@ -149,9 +143,7 @@ std::vector<uint8_t> Map2D5::standable_mask(
   double radius, double clearance, double steep_grade) const
 {
   const double reach = radius + clearance;
-  std::vector<uint8_t> obs(grid_.size());
-  for (size_t i = 0; i < grid_.size(); ++i) {obs[i] = grid_[i] == OBSTACLE;}
-  const auto obstacle_blocked = dilate_bool(obs, reach);
+  const auto obstacle_blocked = dilate_bool(obstacle_mask(), reach);
   const auto edge_blocked = steep_mask(steep_grade, true);
 
   std::vector<uint8_t> out(grid_.size());
@@ -167,10 +159,11 @@ std::vector<uint8_t> Map2D5::standable_mask(
       out[i] = out[i] && !near_unseen[i];
     }
     if (edge_margin_ > 0.0) {
-      // Only edges that drop at least edge_min_drop: both cells of each such pair.
-      std::vector<uint8_t> big_edge = edge_blocked;
+      // Only edges that drop at least edge_min_drop: both cells of each such pair. (edge_blocked
+      // has no OBSTACLE cell, and a cell paired with itself drops 0.)
+      std::vector<uint8_t> big_edge = edge_min_drop_ > 0.0 ?
+        std::vector<uint8_t>(grid_.size(), 0) : edge_blocked;
       if (edge_min_drop_ > 0.0) {
-        std::fill(big_edge.begin(), big_edge.end(), 0);
         for (int r = 0; r < rows_; ++r) {
           for (int c = 0; c < cols_; ++c) {
             const size_t i = static_cast<size_t>(r) * cols_ + c;
@@ -178,11 +171,9 @@ std::vector<uint8_t> Map2D5::standable_mask(
             for (int dr = -1; dr <= 1; ++dr) {
               for (int dc = -1; dc <= 1; ++dc) {
                 const int rr = r + dr, cc = c + dc;
-                if ((dr || dc) && rr >= 0 && cc >= 0 && rr < rows_ && cc < cols_) {
+                if (rr >= 0 && cc >= 0 && rr < rows_ && cc < cols_) {
                   const size_t j = static_cast<size_t>(rr) * cols_ + cc;
-                  if (edge_blocked[j] && grid_[j] != OBSTACLE && grid_[i] != OBSTACLE &&
-                    std::abs(grid_[j] - grid_[i]) >= edge_min_drop_)
-                  {
+                  if (edge_blocked[j] && std::abs(grid_[j] - grid_[i]) >= edge_min_drop_) {
                     big_edge[i] = 1;
                   }
                 }
@@ -246,25 +237,15 @@ std::vector<double> Map2D5::min_abs_slope(int axis) const
 
   auto idx = [this](int r, int c) {return static_cast<size_t>(r) * cols_ + c;};
 
-  if (axis == 1) {
-    for (int r = 0; r < rows_; ++r) {
-      for (int c = 0; c + 1 < cols_; ++c) {
-        const double za = grid_[idx(r, c)], zb = grid_[idx(r, c + 1)];
-        if (za == OBSTACLE || zb == OBSTACLE) {continue;}
-        const double d = (zb - za) / resolution_;
-        fwd[idx(r, c)] = d;
-        bwd[idx(r, c + 1)] = d;
-      }
-    }
-  } else {
-    for (int r = 0; r + 1 < rows_; ++r) {
-      for (int c = 0; c < cols_; ++c) {
-        const double za = grid_[idx(r, c)], zb = grid_[idx(r + 1, c)];
-        if (za == OBSTACLE || zb == OBSTACLE) {continue;}
-        const double d = (zb - za) / resolution_;
-        fwd[idx(r, c)] = d;
-        bwd[idx(r + 1, c)] = d;
-      }
+  // each cell and its neighbour one step along the axis
+  const int dr = axis == 1 ? 0 : 1, dc = axis == 1 ? 1 : 0;
+  for (int r = 0; r + dr < rows_; ++r) {
+    for (int c = 0; c + dc < cols_; ++c) {
+      const double za = grid_[idx(r, c)], zb = grid_[idx(r + dr, c + dc)];
+      if (za == OBSTACLE || zb == OBSTACLE) {continue;}
+      const double d = (zb - za) / resolution_;
+      fwd[idx(r, c)] = d;
+      bwd[idx(r + dr, c + dc)] = d;
     }
   }
 

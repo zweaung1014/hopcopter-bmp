@@ -22,6 +22,10 @@
 #include "elevation_map_publisher/scenarios.hpp"
 
 using ballistic::Hop;
+using ballistic::kLidarEdgeMargin;
+using ballistic::kLidarEdgeMinDrop;
+using ballistic::kLidarSteepNoise;
+using ballistic::kUnseenMargin;
 using ballistic::Map2D5;
 using ballistic::PlannerParams;
 using Path = std::vector<std::pair<double, double>>;
@@ -196,9 +200,6 @@ void print_plan(const Run & r, const PlannerParams & p)
   }
   std::printf("  stop tilt %.1f deg\n", deg(r.stances.back().tilt));
 }
-// The node's standable.* defaults (ballistic_planner_node.cpp): keep them equal.
-constexpr double kLidarEdgeMargin = 0.1, kUnseenMargin = 0.3, kLidarSteepNoise = 0.02;
-constexpr double kLidarEdgeMinDrop = 0.3;
 
 // Plans on the maps mapper_check --map-out writes (docs/lidar_map_quality_plan.md, Fix 2), as the
 // node would, with every landing checked against the real terrain.
@@ -265,21 +266,9 @@ LidarPlan plan_on_lidar_map(const Map2D5 & m, const std::string & sc, const Plan
   if (!ballistic::start_measured(m, sx, sy)) {
     return out;
   }
-  // The node's targets: the goal if standable, then two frontier cells 0.5 m apart.
+  // The node's targets (its frontier.max_attempts default, 2)
   const auto standable = m.standable_mask(p.robot_radius, p.side_clearance, p.steep_grade);
-  const auto [rg, cg] = m.world_to_grid(g.goal_x, g.goal_y);
-  const bool goal_ok = standable[static_cast<size_t>(rg) * m.cols() + cg];
-  std::vector<std::pair<double, double>> targets;
-  if (goal_ok) {targets.emplace_back(g.goal_x, g.goal_y);}
-  for (const auto & [r, c] : ballistic::frontier_candidates(m, standable, {sx, sy}, {g.goal_x, g.goal_y})) {
-    if (static_cast<int>(targets.size()) >= (goal_ok ? 1 : 0) + 2) {break;}
-    const auto xy = m.grid_to_world(r, c);
-    bool apart = true;
-    for (const auto & t : targets) {
-      apart = apart && std::hypot(t.first - xy.first, t.second - xy.second) >= 0.5;
-    }
-    if (apart && !(r == rg && c == cg)) {targets.push_back(xy);}
-  }
+  const auto targets = ballistic::search_targets(m, standable, {sx, sy}, {g.goal_x, g.goal_y}, 2);
   auto truth = [&](double x, double y) {
       const double z = elevation_map_publisher::world_z(sc, x, y);
       return z >= 5.0 ? INFINITY : z;

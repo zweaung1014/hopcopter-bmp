@@ -89,7 +89,7 @@ inline double reference_z(const std::string & scenario, double x, double y)
   if (scenario == "maze") {
     // maps/maze.py: 17 poles, a 3 m corridor between OBSTACLE side walls, a 0.5 m wall at
     // x 7.35-7.65. Each pole is the 2 x 2 cells whose centres lie in its 0.2 m footprint
-    // (set_obstacle_region would round out to 3-4 cells).
+    // (map2d5.py's set_obstacle_region would round out to 3-4 cells).
     static const double poles[][2] = {
       {2.0, 1.5}, {2.5, 3.5}, {3.5, 2.5}, {4.0, 4.2}, {4.5, 0.8}, {5.5, 3.0}, {5.8, 1.5},
       {6.5, 4.0}, {6.7, 2.2}, {8.5, 2.8}, {8.7, 4.2}, {9.5, 1.5}, {10.0, 3.5}, {10.5, 2.0},

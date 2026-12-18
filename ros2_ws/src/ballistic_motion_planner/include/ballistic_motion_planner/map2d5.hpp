@@ -69,7 +69,9 @@ public:
   void paint_region(
     double z,
     double x_min, double x_max, double y_min, double y_max);
-  void set_obstacle_region(double x_min, double y_min, double x_max, double y_max);
+
+  // 1 on OBSTACLE cells (row-major).
+  std::vector<uint8_t> obstacle_mask() const;
 
   // Terrain EDGES: both cells of any 8-neighbour pair differing by more than
   // min_grade * dist - steep_noise; OBSTACLE cells and their neighbours unless finite_only.

@@ -17,26 +17,15 @@ constexpr double kAlphaEps = 1e-6;
 
 using Interval = std::pair<double, double>;
 
-// 3D Coulomb friction cone reduced to an in-plane wedge (gamma, delta).
-// nullopt when the plane meets the cone only at its apex (no jump possible).
-std::optional<Interval> inplane_friction_cone(const Normal & n, double theta, double mu);
-
 // tan(alpha) interval satisfying v_s^2 <= W. nullopt if W <= 0 or D < 0.
 std::optional<Interval> speed_tan_interval(double X, double Z, double W, double g);
-
-// Landing friction cone mapped back through the arc to an alpha_s interval.
-// NOTE the +2Z/X sign (a docs transcription has it negative — erratum).
-std::optional<Interval> landing_cone_alpha_s(
-  double X, double Z, double gamma_g, double delta_g);
-
-// Lower bound on tan(alpha_s) so the CoM drops >= h_min from apex to landing.
-// nullopt when degenerate (X ~ 0) or vacuous (h_min + Z < 0).
-std::optional<double> min_apex_tan(double X, double Z, double h_min);
 
 // tan(alpha_s) of the cheapest parabola reaching (X, Z); 45 deg on the flat.
 double min_energy_tan(double X, double Z);
 
 double xdot(double X, double Z, double alpha_s, double g);
+// xdot from tan(alpha_s)
+double xdot_tan(double X, double Z, double tan_alpha, double g);
 double takeoff_speed(double X, double Z, double alpha_s, double g);
 double landing_speed(double v_s, double Z, double g);
 double injection_energy(double v_s, double v_s_min, double mass);
@@ -61,7 +50,6 @@ struct ArcSamples
   double X;
   std::vector<double> field;   // inflated field at each sample (nearest cell)
   std::vector<uint8_t> active; // endpoints forced false
-  bool any_active;
 };
 
 // The inflated field along the hop centreline, every min(max_step, resolution / 3) (the /3 is
@@ -124,10 +112,12 @@ struct Stance
 {
   Vec3 axis;       // body z axis at touchdown, world frame (unit)
   double tilt;     // angle of axis from vertical, rad
-  double theta_v;  // redirection angle, rad
 };
 
 // v_in: arrival velocity (any length); d_out: takeoff direction (unit).
 Stance stance(const Vec3 & v_in, const Vec3 & d_out, double k2);
+// stance() from a = reversed_unit(v_in), for a search that turns one arrival many ways
+Vec3 reversed_unit(const Vec3 & v);
+Stance stance_unit(const Vec3 & a, const Vec3 & d_out, double k2);
 
 }  // namespace ballistic

@@ -32,4 +32,17 @@ std::vector<std::pair<int, int>> frontier_candidates(
   std::pair<double, double> start, std::pair<double, double> goal,
   const FrontierParams & p = FrontierParams{});
 
+// What to search for on a LiDAR map: the goal if standable, then up to `attempts` frontier
+// candidates, nearest the goal first, kept 0.5 m apart (a failed search is not repeated next door)
+// and off the goal's cell.
+std::vector<std::pair<double, double>> search_targets(
+  const Map2D5 & map, const std::vector<uint8_t> & standable,
+  std::pair<double, double> start, std::pair<double, double> goal, int attempts,
+  const FrontierParams & p = FrontierParams{});
+
+// The node's standable.* defaults for a LiDAR map (set_landable's margins), which plan_check
+// plans with too. hopcopter's lidar_steep_noise must equal kLidarSteepNoise.
+constexpr double kLidarEdgeMargin = 0.1, kUnseenMargin = 0.3, kLidarSteepNoise = 0.02;
+constexpr double kLidarEdgeMinDrop = 0.3;
+
 }  // namespace ballistic

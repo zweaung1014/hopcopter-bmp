@@ -132,14 +132,14 @@ public:
     // On a LiDAR map, land this much further from edges dropping at least lidar_edge_min_drop:
     // a rim seen from above can read a cell wider than it is. Stair risers (0.18 m) keep none,
     // so their treads' middle cells stay landable (docs/lidar_map_quality_plan.md).
-    lidar_edge_margin_ = declare_parameter("standable.lidar_edge_margin", 0.1);
-    lidar_edge_min_drop_ = declare_parameter("standable.lidar_edge_min_drop", 0.3);
+    lidar_edge_margin_ = declare_parameter("standable.lidar_edge_margin", ballistic::kLidarEdgeMargin);
+    lidar_edge_min_drop_ = declare_parameter("standable.lidar_edge_min_drop", ballistic::kLidarEdgeMinDrop);
     // and this far from unseen cells, which can hide a drop: the body radius plus a typical miss
-    unseen_margin_ = declare_parameter("standable.unseen_margin", 0.3);
+    unseen_margin_ = declare_parameter("standable.unseen_margin", ballistic::kUnseenMargin);
     // An edge is steeper than steep_grade (60 deg, 0.173 m per cell) less this: 0.02 makes it a
     // jump over 0.153 m per cell, so the stairs' 0.18 m risers stay edges under the map's noise
     // and the slope (steepest jump 0.107 m) has none. hopcopter's lidar_steep_noise must match.
-    lidar_steep_noise_ = declare_parameter("standable.lidar_steep_noise", 0.02);
+    lidar_steep_noise_ = declare_parameter("standable.lidar_steep_noise", ballistic::kLidarSteepNoise);
     replan_enabled_ = declare_parameter("replan.enabled", true);
     replan_interval_ = declare_parameter("replan.min_interval", 5.0);       // [s]
     replan_height_tol_ = declare_parameter("replan.height_tolerance", 0.05);  // [m]
@@ -189,26 +189,11 @@ public:
       });
     replan_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {replanStep();});
 
-    std::error_code ec;
-    std::filesystem::create_directories(csv_dir_, ec);
-    if (ec) {
-      RCLCPP_WARN(get_logger(), "Could not create CSV dir %s: %s",
-        csv_dir_.c_str(), ec.message().c_str());
-    }
-
+    makeDir(csv_dir_, "CSV");
     planning_csv_dir_ = csv_dir_ + "/planning_tracking";
-    std::filesystem::create_directories(planning_csv_dir_, ec);
-    if (ec) {
-      RCLCPP_WARN(get_logger(), "Could not create CSV dir %s: %s",
-        planning_csv_dir_.c_str(), ec.message().c_str());
-    }
-
+    makeDir(planning_csv_dir_, "CSV");
     vis_dir_ = csv_dir_ + "/vis_planned_path";
-    std::filesystem::create_directories(vis_dir_, ec);
-    if (ec) {
-      RCLCPP_WARN(get_logger(), "Could not create vis dir %s: %s",
-        vis_dir_.c_str(), ec.message().c_str());
-    }
+    makeDir(vis_dir_, "vis");
 
     RCLCPP_INFO(get_logger(),
       "Ballistic planner ready (%s search). Waiting for %s and %s; "
@@ -217,6 +202,16 @@ public:
   }
 
 private:
+  void makeDir(const std::string & dir, const char * what)
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+      RCLCPP_WARN(get_logger(), "Could not create %s dir %s: %s", what, dir.c_str(),
+        ec.message().c_str());
+    }
+  }
+
   enum class ReplanState {kIdle, kWaitHold};
   // The plan hopcopter flies, as the replan check compares it with each new map.
   struct ActivePlan
@@ -225,7 +220,7 @@ private:
     bool frontier = false;
     bool cut = false;    // cut before a bad hop: its last waypoint is a stop, not the goal
     double stamp = 0.0;  // the marker's stamp [s]: hopcopter's path_id
-    double sx = 0.0, sy = 0.0, tx = 0.0, ty = 0.0;  // where it was planned from, and to
+    double sx = 0.0, sy = 0.0;  // where it was planned from
     std::vector<std::pair<double, double>> path;
     std::vector<ballistic::Hop> hops;
     // [0] the start into hops[0], [i] the landing on path[i] into hops[i], last: the stop
@@ -274,7 +269,7 @@ private:
   // touches no member but the logger, so it can run on a worker thread (the cut search).
   std::unique_ptr<SearchResult> search(
     const grid_map_msgs::msg::GridMap & msg, double sx, double sy, double gx, double gy,
-    const std::string & why)
+    const std::string & why) const
   {
     auto r = std::make_unique<SearchResult>();
     r->why = why;
@@ -302,33 +297,12 @@ private:
           "(The mapper writes the start disk at the first touchdown.)", sx, sy);
         return r;
       }
-      const auto standable = map->standable_mask(p_.robot_radius, p_.side_clearance, p_.steep_grade);
-      const auto [rg, cg] = map->world_to_grid(gx, gy);
-      const bool goal_standable = standable[static_cast<size_t>(rg) * map->cols() + cg];
-      const bool lidar_map = !map->landable_mask().empty();
-
-      std::vector<std::pair<double, double>> targets;
-      if (goal_standable || !lidar_map) {
-        targets.emplace_back(gx, gy);
-      }
-      if (lidar_map) {
-        // Frontier candidates, nearest the goal first, kept apart by 0.5 m so a
-        // failed search is not repeated next door.
-        for (const auto & [r_, c_] : ballistic::frontier_candidates(
-            *map, standable, {sx, sy}, {gx, gy}, frontier_))
-        {
-          if (static_cast<int>(targets.size()) >= (goal_standable ? 1 : 0) + frontier_attempts_) {
-            break;
-          }
-          const auto xy = map->grid_to_world(r_, c_);
-          bool apart = true;
-          for (const auto & t : targets) {
-            apart = apart && std::hypot(t.first - xy.first, t.second - xy.second) >= 0.5;
-          }
-          if (apart && !(r_ == rg && c_ == cg)) {
-            targets.push_back(xy);
-          }
-        }
+      // A LiDAR map: the goal if standable, then frontier cells
+      std::vector<std::pair<double, double>> targets{{gx, gy}};
+      if (!map->landable_mask().empty()) {
+        const auto standable = map->standable_mask(p_.robot_radius, p_.side_clearance, p_.steep_grade);
+        targets = ballistic::search_targets(
+          *map, standable, {sx, sy}, {gx, gy}, frontier_attempts_, frontier_);
       }
       if (targets.empty()) {
         RCLCPP_ERROR(get_logger(),
@@ -339,6 +313,7 @@ private:
 
       r->searched = true;
       const auto t1 = std::chrono::steady_clock::now();
+      const double prep_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
       for (size_t k = 0; k < targets.size(); ++k) {
         const auto [tx, ty] = targets[k];
         const bool frontier = !(tx == gx && ty == gy);
@@ -347,7 +322,6 @@ private:
         const auto ts = std::chrono::steady_clock::now();
         auto path = planner->plan();
         const auto te = std::chrono::steady_clock::now();
-        const double prep_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         const double plan_ms = std::chrono::duration<double, std::milli>(te - ts).count();
         if (!path) {
           RCLCPP_ERROR(get_logger(),
@@ -399,8 +373,6 @@ private:
     plan.frontier = r.frontier;
     plan.sx = r.sx;
     plan.sy = r.sy;
-    plan.tx = r.tx;
-    plan.ty = r.ty;
     plan.path = r.path;
     plan.hops = r.planner->path_hops();
     plan.stances = r.planner->path_stances();
@@ -423,7 +395,7 @@ private:
     const auto now_stamp = now();
     plan.stamp = now_stamp.seconds();
     publishHopPlan(plan, now_stamp);
-    publishTrajectory(plan.path, plan.hops, now_stamp);
+    publishTrajectory(plan, now_stamp);
     active_ = std::move(plan);
   }
 
@@ -440,12 +412,9 @@ private:
   // The CSVs and the snapshot (+ PNG) of a search's plan.
   void recordResult(const SearchResult & r)
   {
-    const auto & planner = *r.planner;
     const auto stamp = makeStamp();
-    writeCsvs(*r.map, r.path, planner.path_hops(), planner.path_stances(), stamp);
-    const auto snapshot = writeVisSnapshot(
-      *r.map, r.path, planner.path_hops(), planner.path_stances(), planner.v_g_initial(),
-      r.sx, r.sy, r.tx, r.ty, stamp, r.frontier);
+    writeCsvs(r, stamp);
+    const auto snapshot = writeVisSnapshot(r, stamp);
     if (render_png_ && !snapshot.empty()) {
       renderSnapshot(snapshot);
     }
@@ -506,24 +475,13 @@ private:
       }
       // The planned arc against the new terrain. A hop planned at its clearance floor fails by a
       // hair on any change, so only a real deficit counts (hopcopter raises the apex for small ones).
-      const double exempt = inflated[static_cast<size_t>(rs) * map.cols() + cs] > ts + 1e-9 ?
-        p_.clearance_start_exempt : 0.0;
-      const auto sampled = ballistic::arc_samples(
-        xs, ys, ts, xg, yg, tg, map, inflated, p_.arc_max_step, p_.clearance_active_tol, exempt);
-      if (!sampled) {
+      const auto arc = arcClearance(
+        map, inflated, xs, ys, rs, cs, ts, xg, yg, tg, plan.hops[j - 1].alpha_s);
+      if (!arc) {
         std::snprintf(buf, sizeof(buf), "the arc into waypoint %zu leaves the map", j);
         return {jj, buf};
       }
-      const double tan_a = std::tan(plan.hops[j - 1].alpha_s);
-      const double X = sampled->X;
-      const double k = (X * tan_a - (tg - ts)) / (X * X);
-      double worst = std::numeric_limits<double>::infinity();
-      for (size_t i = 0; i < sampled->u.size(); ++i) {
-        if (sampled->active[i]) {
-          const double u = sampled->u[i];
-          worst = std::min(worst, ts + u * tan_a - k * u * u - sampled->field[i]);
-        }
-      }
+      const double worst = arc->second;
       if (worst < p_.bottom_clearance - replan_height_tol_) {
         std::snprintf(buf, sizeof(buf),
           "the arc into waypoint %zu clears the terrain by %.2f m now (needs %.2f)",
@@ -534,13 +492,48 @@ private:
     return {};
   }
 
+  // The arc of a hop from (xs, ys) in cell (rs, cs), ground ts, to (xg, yg) at tg, taking off at
+  // alpha_s, against inflated: its arc_samples (with the search's start exemption) and its
+  // clearance, the least height of the foot over the active samples (Python's arc_clearance; +inf
+  // with none). nullopt when it leaves the map.
+  std::optional<std::pair<ballistic::ArcSamples, double>> arcClearance(
+    const ballistic::Map2D5 & map, const std::vector<double> & inflated, double xs, double ys,
+    int rs, int cs, double ts, double xg, double yg, double tg, double alpha_s) const
+  {
+    const double exempt = inflated[static_cast<size_t>(rs) * map.cols() + cs] > ts + 1e-9 ?
+      p_.clearance_start_exempt : 0.0;
+    auto sampled = ballistic::arc_samples(
+      xs, ys, ts, xg, yg, tg, map, inflated, p_.arc_max_step, p_.clearance_active_tol, exempt);
+    if (!sampled) {
+      return std::nullopt;
+    }
+    const double tan_a = std::tan(alpha_s);
+    const double X = sampled->X;
+    const double k = (X * tan_a - (tg - ts)) / (X * X);
+    double worst = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < sampled->u.size(); ++i) {
+      if (sampled->active[i]) {
+        const double u = sampled->u[i];
+        worst = std::min(worst, ts + u * tan_a - k * u * u - sampled->field[i]);
+      }
+    }
+    return std::make_pair(std::move(*sampled), worst);
+  }
+
+  // The arrival velocity at hop h's landing, and its target apex above its takeoff ground.
+  static ballistic::Vec3 arrivalVelocity(const ballistic::Hop & h)
+  {
+    const double v_z = std::sqrt(std::max(0.0, h.v_g * h.v_g - h.v_h * h.v_h));
+    return {h.v_h * std::cos(h.heading), h.v_h * std::sin(h.heading), -v_z};
+  }
+
+  static double targetApex(const ballistic::Hop & h) {return h.apex_drop + h.Z;}
+
   // The stance that stops a landing from hop h: a vertical takeoff, as the search's stop at
   // the goal (hopping_astar.cpp, annotate_path).
   ballistic::Stance stopStance(const ballistic::Hop & h) const
   {
-    const double v_z = std::sqrt(std::max(0.0, h.v_g * h.v_g - h.v_h * h.v_h));
-    return ballistic::stance(
-      {h.v_h * std::cos(h.heading), h.v_h * std::sin(h.heading), -v_z}, {0.0, 0.0, 1.0}, p_.k2);
+    return ballistic::stance(arrivalVelocity(h), {0.0, 0.0, 1.0}, p_.k2);
   }
 
   // Where to cut a plan whose waypoint `bad` failed: the latest earlier waypoint the robot can
@@ -565,8 +558,6 @@ private:
     cut.cut = true;
     cut.sx = plan.sx;
     cut.sy = plan.sy;
-    cut.tx = plan.path[n].first;
-    cut.ty = plan.path[n].second;
     cut.path.assign(plan.path.begin(), plan.path.begin() + n + 1);
     cut.hops.assign(plan.hops.begin(), plan.hops.begin() + n);
     cut.stances.assign(plan.stances.begin(), plan.stances.begin() + n);
@@ -644,7 +635,7 @@ private:
       }
       ++failed_plans_;
       // Try again on a newer map; the robot hops in place on the cut waypoint meanwhile.
-      const double wait = replan_interval_ * std::min(6, 1 << std::min(failed_plans_, 3));
+      const double wait = backoff();
       cut_next_start_ = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(static_cast<int64_t>(wait * 1000.0));
       cut_needed_ = true;
@@ -779,9 +770,7 @@ private:
       reason = "no plan yet";  // the last attempt failed: try again on the newer map
     }
     map_changed_ = false;
-    // After failed attempts, wait longer each time (up to 6x), so a robot off the
-    // map or a goal nothing reaches does not replan every few seconds.
-    const double interval = replan_interval_ * std::min(6, 1 << std::min(failed_plans_, 3));
+    const double interval = backoff();
     if (reason.empty() || since_plan < interval) {
       if (!reason.empty() && reason != pending_reason_) {
         RCLCPP_INFO(get_logger(), "Replan pending (%s), %.1f s after the last plan",
@@ -794,17 +783,29 @@ private:
     replan_reason_ = reason;
     dropCutSearch();
     // DELETE alone: hopcopter drops the path 0.5 s later and hops in place.
-    visualization_msgs::msg::Marker del;
-    del.header.frame_id = "world";
-    del.header.stamp = now();
-    del.id = kPathMarkerId;
-    del.action = visualization_msgs::msg::Marker::DELETE;
-    traj_pub_->publish(del);
+    publishDelete(now());
     active_.valid = false;
     delete_time_ = now_t;
     replan_state_ = ReplanState::kWaitHold;
     RCLCPP_WARN(get_logger(), "Replanning (%s): path deleted, waiting for the robot to hop in place",
       reason.c_str());
+  }
+
+  // After failed searches, wait longer each time (up to 6x), so a robot off the map or a goal
+  // nothing reaches does not replan every few seconds.
+  double backoff() const
+  {
+    return replan_interval_ * std::min(6, 1 << std::min(failed_plans_, 3));
+  }
+
+  void publishDelete(const rclcpp::Time & stamp)
+  {
+    visualization_msgs::msg::Marker del;
+    del.header.frame_id = "world";
+    del.header.stamp = stamp;
+    del.id = kPathMarkerId;
+    del.action = visualization_msgs::msg::Marker::DELETE;
+    traj_pub_->publish(del);
   }
 
   void logReplan(const std::string & why, const std::string & outcome, double sx, double sy,
@@ -823,7 +824,7 @@ private:
 
   // GridMap -> Map2D5, by position over our indices: the two cell-centre lattices coincide, so the
   // lookup is exact and grid_map's inverted index order never enters.
-  std::unique_ptr<ballistic::Map2D5> convertMap(const grid_map_msgs::msg::GridMap & msg)
+  std::unique_ptr<ballistic::Map2D5> convertMap(const grid_map_msgs::msg::GridMap & msg) const
   {
     grid_map::GridMap gm;
     grid_map::GridMapRosConverter::fromMessage(msg, gm);
@@ -867,7 +868,7 @@ private:
   }
 
   // tilt is the landing that launches each hop; the last line is the stop.
-  void logHopTable(const ballistic::HoppingAStarPlanner & planner)
+  void logHopTable(const ballistic::HoppingAStarPlanner & planner) const
   {
     std::ostringstream oss;
     oss << "\nhop      X      Z   alpha  a_leg    v_s   v_g   drop    J/kg   tilt\n";
@@ -892,9 +893,6 @@ private:
   void publishHopPlan(const ActivePlan & plan, const rclcpp::Time & stamp)
   {
     const auto & path = plan.path;
-    if (path.size() < 2) {
-      return;  // no hop, and no marker either (publishTrajectory)
-    }
     const auto & hops = plan.hops;
     const auto & stances = plan.stances;
     hopcopter_msgs::msg::HopPlan msg;
@@ -916,12 +914,9 @@ private:
       hop.alpha_leg = h.alpha_leg;
       hop.v_leg = h.v_leg;
       hop.v_h = h.v_h;
-      hop.target_apex = h.apex_drop + h.Z;
+      hop.target_apex = targetApex(h);
       hop.e_inject_per_kg = h.e_inject / p_.mass;
-      const double v_z = std::sqrt(std::max(0.0, h.v_g * h.v_g - h.v_h * h.v_h));
-      hop.arrival_velocity.x = h.v_h * std::cos(h.heading);
-      hop.arrival_velocity.y = h.v_h * std::sin(h.heading);
-      hop.arrival_velocity.z = -v_z;
+      hop.arrival_velocity = toVector3(arrivalVelocity(h));
       hop.landing_axis = toVector3(stances[i + 1].axis);
       hop.landing_tilt = stances[i + 1].tilt;
       msg.hops.push_back(hop);
@@ -940,30 +935,16 @@ private:
     if (i == 0 || i > hops.size()) {
       return hover_offset_;
     }
-    const auto & h = hops[i - 1];
-    return h.apex_drop + h.Z;
+    return targetApex(hops[i - 1]);
   }
 
-  void publishTrajectory(
-    const std::vector<std::pair<double, double>> & path,
-    const std::vector<ballistic::Hop> & hops,
-    const rclcpp::Time & stamp)
+  void publishTrajectory(const ActivePlan & plan, const rclcpp::Time & stamp)
   {
-    if (path.size() < 2) {
-      RCLCPP_WARN(get_logger(),
-        "Path has %zu point(s); hopcopter ignores <2-point trajectories — not publishing.",
-        path.size());
-      return;
-    }
-
+    const auto & path = plan.path;
+    const auto & hops = plan.hops;
     // DELETE first: puts hopcopter into "awaiting new path" so it does not
     // fall back to the previous goal. The pair is load-bearing.
-    visualization_msgs::msg::Marker del;
-    del.header.frame_id = "world";
-    del.header.stamp = stamp;
-    del.id = kPathMarkerId;
-    del.action = visualization_msgs::msg::Marker::DELETE;
-    traj_pub_->publish(del);
+    publishDelete(stamp);
 
     visualization_msgs::msg::Marker m;
     m.header.frame_id = "world";
@@ -1035,14 +1016,13 @@ private:
 
   // Everything visualize_planned_path.py needs, with the planner's own map layers; the file path,
   // or "" on failure.
-  std::string writeVisSnapshot(
-    const ballistic::Map2D5 & map,
-    const std::vector<std::pair<double, double>> & path,
-    const std::vector<ballistic::Hop> & hops,
-    const std::vector<ballistic::Stance> & stances,
-    double v_g_initial, double sx, double sy, double gx, double gy,
-    const std::string & stamp, bool frontier)
+  std::string writeVisSnapshot(const SearchResult & r, const std::string & stamp)
   {
+    const auto & map = *r.map;
+    const auto & planner = *r.planner;
+    const auto & path = r.path;
+    const auto & hops = planner.path_hops();
+    const auto & stances = planner.path_stances();
     const std::string file = vis_dir_ + "/snapshot_" + stamp + ".json";
     std::ofstream f(file);
     if (!f) {
@@ -1057,15 +1037,14 @@ private:
       }
     }
     const auto steep = map.steep_mask(p_.steep_grade, false);
-    const auto standable = map.standable_mask(
-      p_.robot_radius, p_.side_clearance, p_.steep_grade);
-    const auto inflated = map.inflated_field(
-      p_.robot_radius + p_.side_clearance, p_.steep_grade);
+    // the search's own standable mask and inflated field (the same p_ and map)
+    const auto & standable = planner.standable();
+    const auto & inflated = planner.inflated();
 
     // hop_radii[i] is the ring available when departing path[i]: the first
     // from the seeded start speed, later ones from each hop's recorded radius.
     std::vector<double> hop_radii{ballistic::max_hop_radius(
-        v_g_initial, p_.eta, p_.e_inject_max, p_.mass, p_.g, p_.V_max)};
+        planner.v_g_initial(), p_.eta, p_.e_inject_max, p_.mass, p_.g, p_.V_max)};
     for (const auto & h : hops) {
       hop_radii.push_back(h.hop_radius);
     }
@@ -1085,10 +1064,10 @@ private:
       << "\"bottom_clearance\": " << p_.bottom_clearance << ",\n"
       << "\"side_clearance\": " << p_.side_clearance << ",\n"
       << "\"steep_grade\": " << p_.steep_grade << ",\n"
-      << "\"start\": [" << sx << "," << sy << "],\n"
-      << "\"goal\": [" << gx << "," << gy << "],\n"
+      << "\"start\": [" << r.sx << "," << r.sy << "],\n"
+      << "\"goal\": [" << r.tx << "," << r.ty << "],\n"
       << "\"final_goal\": [" << goal_x_ << "," << goal_y_ << "],\n"
-      << "\"frontier\": " << (frontier ? "true" : "false") << ",\n";
+      << "\"frontier\": " << (r.frontier ? "true" : "false") << ",\n";
     f << "\"path\": [";
     for (size_t i = 0; i < path.size(); ++i) {
       if (i) {f << ",";}
@@ -1110,21 +1089,19 @@ private:
       << "\"arc_max_step\": " << p_.arc_max_step << ",\n"
       << "\"momentum_aware\": " << (p_.momentum_aware ? "true" : "false") << ",\n"
       << "\"stop_tilt\": " << stances.back().tilt << ",\n";
-    writeHopSideViews(f, map, path, hops, stances, inflated);
+    writeHopSideViews(f, r, inflated);
     f << "\"format\": 2\n}\n";
     return file;
   }
 
   // Per-hop side views from the planner's own arc_samples; min_clearance is Python's arc_clearance
   // (min over active samples of foot - inflated, compared against bottom_clearance).
-  void writeHopSideViews(
-    std::ostream & f,
-    const ballistic::Map2D5 & map,
-    const std::vector<std::pair<double, double>> & path,
-    const std::vector<ballistic::Hop> & hops,
-    const std::vector<ballistic::Stance> & stances,
-    const std::vector<double> & inflated)
+  void writeHopSideViews(std::ostream & f, const SearchResult & r, const std::vector<double> & inflated)
   {
+    const auto & map = *r.map;
+    const auto & path = r.path;
+    const auto & hops = r.planner->path_hops();
+    const auto & stances = r.planner->path_stances();
     f << "\"hops\": [\n";
     for (size_t i = 0; i < hops.size() && i + 1 < path.size(); ++i) {
       const auto & h = hops[i];
@@ -1135,29 +1112,22 @@ private:
       const double t_s = map.at(rs, cs);
       const double t_g = map.at(rg, cg);
 
-      const double exempt = inflated[static_cast<size_t>(rs) * map.cols() + cs] > t_s + 1e-9 ?
-        p_.clearance_start_exempt : 0.0;
-      const auto sampled = ballistic::arc_samples(
-        x_s, y_s, t_s, x_g, y_g, t_g, map, inflated, p_.arc_max_step, p_.clearance_active_tol, exempt);
+      const auto arc = arcClearance(map, inflated, x_s, y_s, rs, cs, t_s, x_g, y_g, t_g, h.alpha_s);
       std::vector<double> u, field, ground;
       std::vector<uint8_t> active;
       double min_c = std::numeric_limits<double>::infinity();
-      if (sampled) {
-        u = sampled->u;
-        field = sampled->field;
-        active = sampled->active;
-        const double X = sampled->X;
-        const double tan_a = std::tan(h.alpha_s);
-        const double k = (X * tan_a - (t_g - t_s)) / (X * X);
+      if (arc) {
+        u = arc->first.u;
+        field = arc->first.field;
+        active = arc->first.active;
+        min_c = arc->second;
+        const double X = arc->first.X;
+        // the ground under each sample (its own rounding, not arc_samples' cell)
         for (size_t j = 0; j < u.size(); ++j) {
           const double cx = x_s + u[j] * (x_g - x_s) / X;
           const double cy = y_s + u[j] * (y_g - y_s) / X;
-          const auto [r, c] = map.world_to_grid(cx, cy);
-          ground.push_back(map.at(r, c));
-          if (active[j]) {
-            const double foot = t_s + u[j] * tan_a - k * u[j] * u[j];
-            min_c = std::min(min_c, foot - field[j]);
-          }
+          const auto [row, col] = map.world_to_grid(cx, cy);
+          ground.push_back(map.at(row, col));
         }
       }
 
@@ -1171,7 +1141,7 @@ private:
       f << ", \"t_s\": " << t_s << ", \"t_g\": " << t_g
         << ", \"alpha_s\": " << h.alpha_s << ", \"X\": " << h.X << ", \"Z\": " << h.Z
         << ", \"apex_drop\": " << h.apex_drop
-        << ", \"target_apex\": " << h.apex_drop + h.Z
+        << ", \"target_apex\": " << targetApex(h)
         << ", \"heading\": " << h.heading << ", \"alpha_leg\": " << h.alpha_leg
         << ", \"v_leg\": " << h.v_leg << ", \"v_h\": " << h.v_h
         << ", \"launch_tilt\": " << stances[i].tilt
@@ -1197,13 +1167,12 @@ private:
     }
   }
 
-  void writeCsvs(
-    const ballistic::Map2D5 & map,
-    const std::vector<std::pair<double, double>> & path,
-    const std::vector<ballistic::Hop> & hops,
-    const std::vector<ballistic::Stance> & stances,
-    const std::string & stamp)
+  void writeCsvs(const SearchResult & r, const std::string & stamp)
   {
+    const auto & map = *r.map;
+    const auto & path = r.path;
+    const auto & hops = r.planner->path_hops();
+    const auto & stances = r.planner->path_stances();
     {
       std::ofstream f(csv_dir_ + "/ballistic_path_" + stamp + ".csv");
       if (f) {
@@ -1228,7 +1197,7 @@ private:
           f << i + 1 << "," << h.X << "," << h.Z << ","
             << h.alpha_s * 180.0 / M_PI << "," << h.v_s << "," << h.v_g << ","
             << h.v_g_in << "," << h.e_inject << "," << h.apex_drop << ","
-            << h.apex_drop + h.Z << "," << h.hop_radius << ","
+            << targetApex(h) << "," << h.hop_radius << ","
             << h.heading / kDeg << "," << h.alpha_leg / kDeg << "," << h.v_leg << ","
             << h.v_h << "," << h.e_inject / p_.mass << ","
             << stances[i].tilt / kDeg << "," << stances[i + 1].tilt / kDeg << "\n";
@@ -1250,14 +1219,14 @@ private:
         for (size_t i = 0; i < hops.size(); ++i) {
           const auto & h = hops[i];
           const auto & [lx, ly] = path[i + 1];
-          const auto [r, c] = map.world_to_grid(lx, ly);
-          const double land_z = map.at(r, c);  // ground, matches executed foot_z
+          const auto [row, col] = map.world_to_grid(lx, ly);
+          const double land_z = map.at(row, col);  // ground, matches executed foot_z
           const double pe = p_.mass * p_.g * h.apex_drop;
           const double landing_ke = 0.5 * p_.mass * h.v_g * h.v_g;
           const double takeoff_ke = 0.5 * p_.mass * h.v_s * h.v_s;
           f << ts << "," << i + 1 << "," << lx << "," << ly << "," << land_z
             << ",,,,"  // roll_deg,pitch_deg,yaw_deg blank (not modeled in planning)
-            << h.apex_drop << "," << h.apex_drop + h.Z << ","
+            << h.apex_drop << "," << targetApex(h) << ","
             << pe << "," << h.v_g << "," << landing_ke << ","
             << h.v_s << "," << takeoff_ke << "," << h.e_inject << "\n";
         }
@@ -1270,14 +1239,13 @@ private:
 
   ballistic::PlannerParams p_;
   ballistic::FrontierParams frontier_;
-  int frontier_attempts_ = 2;
-  bool replan_enabled_ = true, replan_cut_ = true;
+  int frontier_attempts_;
+  bool replan_enabled_, replan_cut_;
   double replan_interval_, replan_height_tol_, replan_hold_wait_, replan_hold_timeout_;
   double goal_x_ = 0.0, goal_y_ = 0.0;
   bool have_goal_ = false, goal_reached_ = false, map_changed_ = false;
   int failed_plans_ = 0;
-  double lidar_edge_margin_ = 0.1, unseen_margin_ = 0.3, lidar_steep_noise_ = 0.02;
-  double lidar_edge_min_drop_ = 0.3;
+  double lidar_edge_margin_, unseen_margin_, lidar_steep_noise_, lidar_edge_min_drop_;
   ActivePlan active_;
   ReplanState replan_state_ = ReplanState::kIdle;
   std::string replan_reason_, pending_reason_;

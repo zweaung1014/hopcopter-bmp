@@ -202,8 +202,8 @@ push as soon as the coast will reach the target:
 `(z − z_lo) + v²/(2g′) + v·(a_T/g′)·t_lead ≥ H`, where z_lo is the liftoff CoM height
 (`leg_length`), v the differentiated-pose vertical speed, g′ 9.55, and t_lead 0.026 s (thrust
 still arriving after the cut, plus half a tick). A push is capped at 0.4 s. In place it lands
-within ±3 cm of the target. `JumpingHeightController` is no longer used. The push target is the
-apex above the ground the hop takes off from (the cached elevation map).
+within ±3 cm of the target. The push target is the apex above the ground the hop takes off from
+(the cached elevation map).
 
 The takeoff itself is solved at the apex (`JumpLib/takeoff_solver.py`, `HopModel`, unit-tested in
 `test/test_takeoff_solver.py`; stage 4). The push is level, so the leg alone supplies the
@@ -239,7 +239,6 @@ one tick, a 75° tilt, a gamepad silent for 0.5 s) sends `thrust.off` and `firmw
 latches until hopcopter restarts. It also sends `/cf_1/ext_pose` at 10 Hz (the base's
 orientation, position 0, as the reference did). In the sim (`auto`) none of it acts.
 
-`LinearJumpingController.jumping_planning` (and its `velocity_gain` 0.85) is no longer used.
 Control runs on a 100 Hz timer (`RPYT_commands`) around `JumpingStateTrackerOnboard`
 (`JumpLib/jumping_tools.py`), whose `jumping_state` is the clock for the whole system:
 

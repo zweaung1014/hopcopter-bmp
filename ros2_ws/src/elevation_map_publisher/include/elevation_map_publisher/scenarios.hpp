@@ -165,15 +165,12 @@ struct LowWall
 };
 
 // The terrain the node publishes at the cell centre (x, y), world coordinates,
-// before the obstacle threshold: kObstacle for an infinitely tall column.
+// before the obstacle threshold: kObstacle for an infinitely tall column. The reference map is
+// placed at (origin_x, origin_y).
 inline double world_z(
-  const std::string & scenario, double x, double y, double default_z = 0.0,
-  const LowWall & wall = LowWall{})
+  const std::string & scenario, double x, double y, double default_z, const LowWall & wall,
+  double origin_x, double origin_y)
 {
-  const auto it = scenarios().find(scenario);
-  if (it == scenarios().end()) {
-    throw std::invalid_argument("unknown scenario '" + scenario + "'");
-  }
   if (scenario == "flat" || scenario == "lab_flat") {
     return default_z;
   }
@@ -181,7 +178,17 @@ inline double world_z(
     const double eps = 1e-9;  // paint_region's center-inclusion rule
     return x >= wall.x_min - eps && x < wall.x_max - eps ? wall.height : default_z;
   }
-  return default_z + reference_z(scenario, x - it->second.origin_x, y - it->second.origin_y);
+  return default_z + reference_z(scenario, x - origin_x, y - origin_y);
+}
+
+// The same with the node's default parameters.
+inline double world_z(const std::string & scenario, double x, double y)
+{
+  const auto it = scenarios().find(scenario);
+  if (it == scenarios().end()) {
+    throw std::invalid_argument("unknown scenario '" + scenario + "'");
+  }
+  return world_z(scenario, x, y, 0.0, LowWall{}, it->second.origin_x, it->second.origin_y);
 }
 
 }  // namespace elevation_map_publisher

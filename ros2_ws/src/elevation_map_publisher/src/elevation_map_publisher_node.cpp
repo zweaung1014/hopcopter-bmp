@@ -4,9 +4,7 @@
 // "elevation", which the planner reads as Map2D5::OBSTACLE.
 
 #include <chrono>
-#include <cmath>
 #include <limits>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -18,7 +16,7 @@
 
 #include "elevation_map_publisher/scenarios.hpp"
 
-using elevation_map_publisher::reference_z;
+using elevation_map_publisher::LowWall;
 using elevation_map_publisher::Scenario;
 
 class ElevationMapPublisher : public rclcpp::Node
@@ -45,9 +43,10 @@ public:
     obstacle_height_threshold_ =
       this->declare_parameter("map.obstacle_height_threshold", 5.0);
     // Wall geometry in WORLD coordinates (y unbounded: full map width).
-    wall_height_ = this->declare_parameter("wall.height", 0.4);
-    wall_x_min_ = this->declare_parameter("wall.x_min", 2.5);
-    wall_x_max_ = this->declare_parameter("wall.x_max", 2.7);
+    const LowWall w;
+    wall_.height = this->declare_parameter("wall.height", w.height);
+    wall_.x_min = this->declare_parameter("wall.x_min", w.x_min);
+    wall_.x_max = this->declare_parameter("wall.x_max", w.x_max);
     publish_rate_ = this->declare_parameter("publish_rate", 1.0);
     // /elevation_map_known when the LiDAR mapper publishes /elevation_map
     topic_ = this->declare_parameter("topic", std::string("/elevation_map"));
@@ -81,18 +80,11 @@ private:
       grid_map::Length(size_x_, size_y_), resolution_,
       grid_map::Position(origin_x_ + size_x_ / 2.0, origin_y_ + size_y_ / 2.0));
 
-    const double eps = 1e-9;  // paint_region's center-inclusion rule
     for (grid_map::GridMapIterator it(map_); !it.isPastEnd(); ++it) {
       grid_map::Position pos;
       map_.getPosition(*it, pos);
-      double z = default_z_;
-      if (scenario_ == "low_wall") {
-        if (pos.x() >= wall_x_min_ - eps && pos.x() < wall_x_max_ - eps) {
-          z = wall_height_;
-        }
-      } else if (scenario_ != "flat" && scenario_ != "lab_flat") {
-        z = default_z_ + reference_z(scenario_, pos.x() - origin_x_, pos.y() - origin_y_);
-      }
+      double z = elevation_map_publisher::world_z(
+        scenario_, pos.x(), pos.y(), default_z_, wall_, origin_x_, origin_y_);
       if (z >= obstacle_height_threshold_) {
         z = std::numeric_limits<double>::quiet_NaN();  // OBSTACLE: infinite column
       }
@@ -109,7 +101,7 @@ private:
 
   double size_x_, size_y_, resolution_, origin_x_, origin_y_;
   double default_z_, obstacle_height_threshold_;
-  double wall_height_, wall_x_min_, wall_x_max_;
+  LowWall wall_;
   double publish_rate_;
   std::string frame_id_, scenario_, topic_;
 

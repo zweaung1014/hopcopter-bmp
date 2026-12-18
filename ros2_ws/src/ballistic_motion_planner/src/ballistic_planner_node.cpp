@@ -1,39 +1,23 @@
 // ROS 2 node wrapping the ballistic hopping A* core.
 //
-// Subscribes:  /elevation_map  (grid_map_msgs/GridMap, transient_local)
-//              /cf_1/pose      (geometry_msgs/PoseStamped, live start; topics.pose:
-//                /hopcopter/pose on the real robot, docs/hardware_plan.md)
-//              /goal_pose      (geometry_msgs/PoseStamped, one-shot trigger)
-// Publishes:   /ballistic_hop_plan         (hopcopter_msgs/HopPlan: each hop's
-//                takeoff and the stance into it; just before the marker pair,
-//                with the same stamp)
-//              /ballistic_trajectory       (visualization_msgs/Marker,
-//                DELETE then ADD SPHERE_LIST, id=400 — the hopcopter contract;
-//                point z = target apex of the hop landing there, i.e. apex height
-//                above that hop's takeoff ground; output.hover_offset for the start)
-//              /trajectory_start_position  (geometry_msgs/PoseStamped)
-// Subscribes too: /hopcopter/apex_decision (hopcopter_msgs/ApexDecision: which
-//              waypoint the robot aims at, and when it hops in place).
-// On a LiDAR map (/elevation_map with an upper_bound layer, from
-// hopcopter_perception) unseen cells carry their bound: the arcs may fly over
-// them above it, but no hop lands on them, and the planner refuses to plan from
-// an unseen start. A goal the LiDAR has not seen yet gets a frontier plan to the
-// reachable cell nearest it. On every map update the remaining hops of the plan
-// are re-checked (landing still standable, its ground moved < 5 cm, every arc
-// still clears with its planned takeoff). When one fails past the hop the robot
-// is committed to, the plan is cut before it, at the latest waypoint the robot
-// can stop on; the robot flies the good hops and hops in place there, a search
-// from there runs on a worker thread meanwhile, and its plan goes out once the
-// robot hops in place on that waypoint (replan.cut, docs/replan_cut_plan.md).
-// Otherwise (a bad next landing; a frontier plan can now do better; the robot
-// gave up on the path, hold) the planner publishes a DELETE alone, waits for the
-// robot to hop in place, and plans again from there, at most once per
-// replan.min_interval. On a hand-made map (no upper_bound layer) nothing
-// changes: it plans once per /goal_pose.
-// CSVs (path + per-hop energy chain) go to data/data_ballistic_planner/.
-// A JSON snapshot (map layers + path + hop radii) goes to vis_planned_path/,
-// and scripts/visualize_planned_path.py renders it to a PNG in the background.
-// Replans are logged, with their reason, to replans_<stamp>.csv there.
+// Subscribes:  /elevation_map (grid_map_msgs/GridMap, transient_local); topics.pose (/cf_1/pose,
+//              on the robot /hopcopter/pose), the live start; /goal_pose, a one-shot trigger;
+//              /hopcopter/apex_decision (hopcopter_msgs/ApexDecision: the waypoint the robot
+//              aims at, and when it hops in place).
+// Publishes:   /ballistic_hop_plan (hopcopter_msgs/HopPlan, just before the marker pair, same
+//              stamp); /ballistic_trajectory (Marker, DELETE then ADD SPHERE_LIST id=400, the
+//              hopcopter contract: point z = target apex of the hop landing there above its
+//              takeoff ground, output.hover_offset for the start); /trajectory_start_position.
+// A hand-made map is planned once per /goal_pose. On a LiDAR map (an upper_bound layer) unseen
+// cells are flown over at their bound but never landed on, an unseen start is refused, and an
+// unseen goal gets a frontier plan. Every map update re-checks the rest of the plan: a failure
+// past the committed hop cuts the plan at the latest stoppable waypoint and searches on from there
+// in the background (replan.cut, docs/replan_cut_plan.md); otherwise (a bad next landing, a
+// better frontier plan, a hold) it publishes a DELETE alone, waits for the robot to hop in place
+// and plans again, at most once per replan.min_interval.
+// Writes ballistic_path_/ballistic_hops_*.csv and replans_*.csv to output.data_dir, planned_hops_*.csv
+// to its planning_tracking/, and snapshot_*.json (rendered to PNG by
+// scripts/visualize_planned_path.py) to its vis_planned_path/.
 
 #include <ament_index_cpp/get_package_prefix.hpp>
 #include <chrono>
@@ -97,9 +81,7 @@ public:
   BallisticPlannerNode()
   : Node("ballistic_planner")
   {
-    // Physics / search parameters. Defaults are the robot this repo flies
-    // (ballistic::robot_params(), stage 3 of docs/follow_planner_plan.md);
-    // v_g_max, v_max and e_inject_max are derived from the others.
+    // Defaults: ballistic::robot_params(); v_g_max, v_max and e_inject_max derive from the others
     const auto d = ballistic::robot_params();
     p_.momentum_aware = declare_parameter("search.momentum_aware", d.momentum_aware);
     p_.g = declare_parameter("physics.g", d.g);
@@ -130,8 +112,8 @@ public:
     p_.arc_max_step = declare_parameter("clearance.arc_max_step", d.arc_max_step);
     p_.clearance_active_tol = declare_parameter("clearance.active_tolerance", d.clearance_active_tol);
     p_.clearance_start_exempt = declare_parameter("clearance.start_exempt", d.clearance_start_exempt);
-    // momentum_aware only: the stance model (hopcopter.py's k2), the landing tilt
-    // cap, the leg-angle floor and the push stage 2 measured
+    // momentum_aware only: the stance model (fcn1's k2; hopcopter flies stage 4's refit,
+    // model.k2), the landing tilt cap, the leg-angle floor and stage 2's push
     p_.k2 = declare_parameter("stance.k2", d.k2);
     p_.tau_max = declare_parameter("stance.max_tilt_deg", d.tau_max / kDeg) * kDeg;
     p_.alpha_leg_min = declare_parameter("stance.min_leg_angle_deg", d.alpha_leg_min / kDeg) * kDeg;
@@ -147,43 +129,32 @@ public:
     frontier_.hop_radius = declare_parameter("frontier.hop_radius", frontier_.hop_radius);
     frontier_.max_rise = declare_parameter("frontier.max_rise", frontier_.max_rise);
     frontier_attempts_ = static_cast<int>(declare_parameter("frontier.max_attempts", int64_t{2}));
-    // On a LiDAR map, land this much further from edges that drop at least
-    // standable.lidar_edge_min_drop: a rim seen from above can read a cell wider than it is
-    // (no ray sees past it), and plans landed on the maze's 0.3 m wall and 0.15 m from
-    // cliff_gap's 1.8 m rim, and the robot fell at both (2026-11-07). Stair risers (0.18 m)
-    // keep none: their treads' middle cells stay landable (docs/lidar_map_quality_plan.md).
+    // On a LiDAR map, land this much further from edges dropping at least lidar_edge_min_drop:
+    // a rim seen from above can read a cell wider than it is. Stair risers (0.18 m) keep none,
+    // so their treads' middle cells stay landable (docs/lidar_map_quality_plan.md).
     lidar_edge_margin_ = declare_parameter("standable.lidar_edge_margin", 0.1);
     lidar_edge_min_drop_ = declare_parameter("standable.lidar_edge_min_drop", 0.3);
-    // and this far from unseen cells, which can hide a drop: the body radius plus a typical
-    // landing miss (a landing 0.15 m short on a wall's top, next to its unseen shadow, went
-    // over the wall's front edge, 2026-11-07)
+    // and this far from unseen cells, which can hide a drop: the body radius plus a typical miss
     unseen_margin_ = declare_parameter("standable.unseen_margin", 0.3);
-    // An edge is steeper than steep_grade (60 deg, 0.173 m per cell) less this much: 0.02 makes
-    // it a jump over 0.153 m per cell. It was 0.08 while the mapper spread a step over two cells
-    // (2026-11-07); the face-point filter ended that (docs/lidar_map_quality_plan.md, Fix 2).
-    // At 0 the stairs' 0.18 m risers sat 7 mm over the threshold, and the mapper's per-cell
-    // spread (±10 mm on a riser's height, 2026-11-11 stairs run) left 4 in 10 of the near ones
-    // no edge. The slope's steepest measured jump is 0.107 m. hopcopter's clearance re-check
-    // (lidar_steep_noise) must match.
+    // An edge is steeper than steep_grade (60 deg, 0.173 m per cell) less this: 0.02 makes it a
+    // jump over 0.153 m per cell, so the stairs' 0.18 m risers stay edges under the map's noise
+    // and the slope (steepest jump 0.107 m) has none. hopcopter's lidar_steep_noise must match.
     lidar_steep_noise_ = declare_parameter("standable.lidar_steep_noise", 0.02);
     replan_enabled_ = declare_parameter("replan.enabled", true);
     replan_interval_ = declare_parameter("replan.min_interval", 5.0);       // [s]
     replan_height_tol_ = declare_parameter("replan.height_tolerance", 0.05);  // [m]
     replan_hold_wait_ = declare_parameter("replan.hold_wait", 1.0);         // [s] after the DELETE
     replan_hold_timeout_ = declare_parameter("replan.hold_timeout", 4.0);   // [s]
-    // A re-check that fails past the next landing cuts the plan before the bad hop, and the
-    // search from there runs in the background while the robot flies the good hops; false:
-    // always DELETE and hold (docs/replan_cut_plan.md).
+    // Cut the plan before a bad hop past the next landing and search on in the background; false:
+    // always DELETE and hold (docs/replan_cut_plan.md)
     replan_cut_ = declare_parameter("replan.cut", true);
     const auto map_topic = declare_parameter("topics.map", std::string("/elevation_map"));
     const auto traj_topic = declare_parameter("topics.trajectory", std::string("/ballistic_trajectory"));
     const auto plan_topic = declare_parameter("topics.hop_plan", std::string("/ballistic_hop_plan"));
-    // The robot's pose for the start of a plan: the firmware's estimate in the sim, hopcopter_state's
-    // (Vicon or FAST-LIO) on the real robot
+    // The plan's start: the firmware's estimate in the sim, hopcopter_state's on the robot
     pose_topic_ = declare_parameter("topics.pose", std::string("/cf_1/pose"));
     csv_dir_ = declare_parameter("output.data_dir", dataRoot() + "/data_ballistic_planner");
 
-    // Each check guards a silent plan-returns-nothing failure.
     ballistic::validate_params(p_);
 
     traj_pub_ = create_publisher<visualization_msgs::msg::Marker>(traj_topic, 10);
@@ -324,8 +295,7 @@ private:
         RCLCPP_ERROR(get_logger(), "Goal (%.2f, %.2f) is outside the map — refusing to plan.", gx, gy);
         return r;
       }
-      // Start guard: an unseen start would carry its upper bound (or OBSTACLE)
-      // as its height, and every hop would be planned from it.
+      // An unseen start's height is a bound or OBSTACLE, and every hop would be planned from it
       if (!ballistic::start_measured(*map, sx, sy)) {
         RCLCPP_ERROR(get_logger(),
           "The start cell (%.2f, %.2f) has no measured height yet — refusing to plan. "
@@ -534,9 +504,8 @@ private:
           ts - plan.ground[j - 1]);
         return {jj - 1, buf};
       }
-      // The planned arc against the new terrain: a hop planned at its clearance
-      // floor fails by a hair on any change, so only a real deficit counts
-      // (hopcopter's own re-check raises the apex for the small ones).
+      // The planned arc against the new terrain. A hop planned at its clearance floor fails by a
+      // hair on any change, so only a real deficit counts (hopcopter raises the apex for small ones).
       const double exempt = inflated[static_cast<size_t>(rs) * map.cols() + cs] > ts + 1e-9 ?
         p_.clearance_start_exempt : 0.0;
       const auto sampled = ballistic::arc_samples(
@@ -574,10 +543,8 @@ private:
       {h.v_h * std::cos(h.heading), h.v_h * std::sin(h.heading), -v_z}, {0.0, 0.0, 1.0}, p_.k2);
   }
 
-  // Where to cut a plan whose waypoint `bad` failed: the latest waypoint before it that the
-  // robot can stop on (landing tilt within tau_max for a vertical takeoff) and is not
-  // committed past (its takeoff toward waypoint `committed` was fixed at the apex that chose
-  // it). -1: none.
+  // Where to cut a plan whose waypoint `bad` failed: the latest earlier waypoint the robot can
+  // stop on (tilt within tau_max) and is not committed past (`committed`'s takeoff is fixed). -1: none.
   int cutIndex(const ActivePlan & plan, int bad, int committed) const
   {
     for (int k = bad - 1; k >= std::max(1, committed); --k) {
@@ -854,9 +821,8 @@ private:
     replan_csv_.flush();
   }
 
-  // GridMap -> Map2D5. Iterate OUR indices and query grid_map by position:
-  // the two cell-center lattices coincide, so the lookup is exact, and
-  // grid_map's inverted internal index ordering never enters the picture.
+  // GridMap -> Map2D5, by position over our indices: the two cell-centre lattices coincide, so the
+  // lookup is exact and grid_map's inverted index order never enters.
   std::unique_ptr<ballistic::Map2D5> convertMap(const grid_map_msgs::msg::GridMap & msg)
   {
     grid_map::GridMap gm;
@@ -869,11 +835,9 @@ private:
     const double origin_y = gm.getPosition().y() - size_y / 2.0;
 
     auto map = std::make_unique<ballistic::Map2D5>(size_x, size_y, res, origin_x, origin_y);
-    // The map contract (docs/lidar_mapping_plan.md): a measured cell is its
-    // height; an unseen cell with an upper bound is terrain at the bound for the
-    // clearance test, never a landing; anything else (unseen and unbounded, or a
-    // hand-made map's NaN) is OBSTACLE, an infinitely tall column. A map without
-    // an upper_bound layer is hand-made: every finite cell is landable.
+    // The map contract (docs/lidar_mapping_plan.md): measured cells are their height; unseen cells
+    // with a bound are terrain at it, never landings; anything else is OBSTACLE. Without an
+    // upper_bound layer (hand-made) every finite cell is landable.
     const bool lidar = gm.exists("upper_bound");
     std::vector<uint8_t> landable;
     if (lidar) {
@@ -1010,7 +974,7 @@ private:
     m.action = visualization_msgs::msg::Marker::ADD;
     m.pose.orientation.w = 1.0;
     m.scale.x = m.scale.y = m.scale.z = 0.1;
-    m.color.b = 1.0;  // blue, to distinguish from RRT*'s red
+    m.color.b = 1.0;
     m.color.a = 1.0;
     for (size_t i = 0; i < path.size(); ++i) {
       geometry_msgs::msg::Point pt;
@@ -1069,9 +1033,8 @@ private:
     os << "],\n";
   }
 
-  // Everything visualize_planned_path.py needs to redraw the plan, including
-  // the planner's own map layers (same calls as HoppingAStarPlanner's ctor).
-  // Returns the file path, or "" on failure.
+  // Everything visualize_planned_path.py needs, with the planner's own map layers; the file path,
+  // or "" on failure.
   std::string writeVisSnapshot(
     const ballistic::Map2D5 & map,
     const std::vector<std::pair<double, double>> & path,
@@ -1152,10 +1115,8 @@ private:
     return file;
   }
 
-  // Per-hop side-view data. Samples come from the planner's own arc_samples
-  // (same centreline, spacing and active mask clearance_floor_alpha inverts),
-  // and min_clearance is Python's arc_clearance: min over active samples of
-  // foot(u) - inflated(u), the number compared against bottom_clearance.
+  // Per-hop side views from the planner's own arc_samples; min_clearance is Python's arc_clearance
+  // (min over active samples of foot - inflated, compared against bottom_clearance).
   void writeHopSideViews(
     std::ostream & f,
     const ballistic::Map2D5 & map,
@@ -1276,9 +1237,8 @@ private:
         RCLCPP_ERROR(get_logger(), "Failed to open hops CSV in %s", csv_dir_.c_str());
       }
     }
-    // Planned per-hop tracking, mirroring hopcopter's executed-hop CSV so the
-    // two diff column-for-column. hops[i] is the edge path[i]->path[i+1], so
-    // its landing waypoint is path[i+1]. Energies use the planner's own mass/g.
+    // Planned hops, column-for-column with hopcopter's executed-hop CSV. hops[i] lands on
+    // path[i+1]; energies use the planner's own mass and g.
     {
       std::ofstream f(planning_csv_dir_ + "/planned_hops_" + stamp + ".csv");
       if (f) {

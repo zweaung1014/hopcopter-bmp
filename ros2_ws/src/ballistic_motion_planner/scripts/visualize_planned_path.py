@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Render a ballistic_planner_node snapshot to a PNG.
+"""Render a ballistic_planner_node snapshot (vis_planned_path/snapshot_<stamp>.json) to
+planned_path_<stamp>.png beside it, laid out like hopcopter-ballistic-planning's main.py.
+Self-contained on purpose: the reference repo is not imported.
 
-The node writes vis_planned_path/snapshot_<stamp>.json after every plan and
-launches this script on it; the figure lands next to it as
-planned_path_<stamp>.png. Layout mirrors hopcopter-ballistic-planning's
-main.py: the top-down path plan on top, the three map-analysis panels below.
-Self-contained on purpose: that repo is reference-only and is not imported.
-
-Usage:
-    visualize_planned_path.py [snapshot.json]   # default: newest snapshot
+Usage: visualize_planned_path.py [snapshot.json]   # default: newest snapshot
 """
 
 import glob
@@ -42,8 +37,7 @@ def load(path):
     s["inflated"] = np.array(
         [np.inf if v is None else v for v in s["inflated"]], dtype=float
     ).reshape(shape)
-    # LiDAR maps: 1 = measured, 0 = unseen (its grid value is the upper bound, or
-    # OBSTACLE when unbounded). Hand-made maps have no mask: all measured.
+    # LiDAR maps: 1 = measured, 0 = unseen (grid = its bound, or OBSTACLE); hand-made: no mask
     if "measured" in s:
         s["measured"] = np.array(s["measured"], dtype=float).reshape(shape)
     res = s["resolution"]
@@ -185,12 +179,8 @@ def _nullable(values, fill):
 
 
 def draw_hop_side_view(ax, i, hop, s, z_top):
-    """Port of visualizer.draw_arc_side_view, fed by the C++ planner's samples.
-
-    Inflated terrain (what the clearance gate reads), CoM arc, foot line,
-    clearance envelope, and the tightest sample. Additions: raw ground along
-    the centreline and the hop's target apex (CoM rise above takeoff).
-    """
+    """Port of visualizer.draw_arc_side_view on the C++ planner's samples, plus the raw ground
+    along the centreline and the hop's target apex."""
     leg = s["leg_length"]
     gate = s["bottom_clearance"]
     X, Z, t_s, alpha = hop["X"], hop["Z"], hop["t_s"], hop["alpha_s"]
@@ -223,8 +213,7 @@ def draw_hop_side_view(ax, i, hop, s, z_top):
     ax.plot(ud, z_env, color=colour, linewidth=1.0, linestyle="--", alpha=0.6,
             label=f"Clearance envelope (foot − {gate:g} m)")
 
-    # Tightest sample among those the gate actually checks (the planner's
-    # `active` mask); none active = nothing constrains the hop, no marker.
+    # Tightest active sample (none active: nothing constrains the hop, no marker)
     env_s = _arc_z(u, X, Z, t_s, alpha) - gate
     active = np.array(hop["active"], dtype=bool)
     gap = np.where(active, env_s - field, np.inf)
@@ -312,7 +301,7 @@ def main():
     s = load(snapshot)
     images = [to_image(draw_path_figure(s))]
     ratios = [10]
-    # Older (format 1) snapshots carry no per-hop data: skip the side views.
+    # No hops (a 1-point plan, or a format-1 snapshot): no side views
     if s.get("hops"):
         side_fig, side_rows = draw_side_strip(s)
         images.append(to_image(side_fig))

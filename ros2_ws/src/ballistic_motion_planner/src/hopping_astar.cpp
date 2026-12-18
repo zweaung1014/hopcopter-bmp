@@ -30,8 +30,7 @@ void validate_params(const PlannerParams & p)
       throw std::runtime_error("PlannerParams validation failed: " + msg);
     };
 
-  // Banker's-rounding environment guard: speed_bin_index relies on
-  // FE_TONEAREST (round-half-to-even) to match Python round().
+  // speed_bin_index needs FE_TONEAREST to round like Python's round()
   if (std::fegetround() != FE_TONEAREST) {
     fail("FP rounding mode is not FE_TONEAREST; speed binning would diverge from Python");
   }
@@ -67,10 +66,8 @@ void validate_params(const PlannerParams & p)
       "could not survive its own initial condition");
   }
 
-  // Some first hop must exist: expand the start once, on flat ground, with the
-  // search's own edge test. (The reference checked only the 45 deg hop at the
-  // start's full radius against min_apex, which a realistic injection budget or
-  // the warm-up seed fails although shorter hops exist.)
+  // Some first hop must exist: expand a flat start once with the search's own edge test (not the
+  // reference's 45 deg full-radius assert, which shorter feasible hops can fail)
   const double half = std::ceil(R1) + 1.0;
   const Map2D5 flat(2.0 * half, 2.0 * half, 0.1);
   HoppingAStarPlanner probe(flat, {half, half}, {half, half}, p);
@@ -87,7 +84,7 @@ PlannerParams robot_params()
   p.eta = 0.77;                       // stage 0, in place (0.71-0.81)
   p.e_inject_max = 4.0 * p.mass;      // J: about 4 J/kg per hop
   p.robot_radius = 0.15;              // the body to the propeller tips
-  p.bottom_clearance = 0.2;           // was 0.3 (D3, as min_clearance)
+  p.bottom_clearance = 0.2;           // D3
   p.side_clearance = 0.03;            // 3 cm from walls and obstacles
   p.clearance_active_tol = 0.05;      // LiDAR maps' roughness (docs/lidar_mapping_plan.md)
   // the inflation's reach: robot_radius + side_clearance + half a cell's diagonal
@@ -140,8 +137,6 @@ uint64_t HoppingAStarPlanner::make_state(int row, int col, int bin) const
 
 double HoppingAStarPlanner::start_exempt(int row, int col, double z) const
 {
-  // Only a takeoff inside the inflation (an obstacle or edge beside it) is
-  // exempted: elsewhere the arc reads the inflated field as the reference does.
   return inflated_[static_cast<size_t>(row) * map_.cols() + col] > z + 1e-9 ?
          p_.clearance_start_exempt : 0.0;
 }
@@ -184,8 +179,7 @@ std::optional<std::vector<std::pair<double, double>>> HoppingAStarPlanner::plan(
 
   std::unordered_map<uint64_t, double> g_cost;
   g_cost[start] = 0.0;
-  // came_from[state] = (parent state, hop); start has no entry semantics of
-  // Python's None — tracked by absence in parent map plus the start sentinel.
+  // came_from[state] = (parent, hop); the start has none (Python's None)
   std::unordered_map<uint64_t, std::pair<uint64_t, Hop>> came_from;
 
   const uint64_t goal_cell_key =
@@ -399,9 +393,8 @@ double HoppingAStarPlanner::edge_cost(
   const auto [nx, ny] = map_.grid_to_world(nb_row, nb_col);
   const double xy_dist = std::hypot(nx - cx, ny - cy);
 
-  // Momentum thrown away, at the BINNED landing speed (the speed the
-  // successor state actually stores). The max(0, ...) is required, not
-  // defensive: negative edge costs break A*.
+  // Momentum thrown away, at the BINNED landing speed the successor stores. max(0, ...) is
+  // required: negative edge costs break A*.
   const double v_g_out = speed_bin_index(hop.v_g) * p_.speed_bin;
   const double ke_in = 0.5 * p_.mass * hop.v_g_in * hop.v_g_in;
   const double ke_out = 0.5 * p_.mass * v_g_out * v_g_out;
@@ -410,9 +403,7 @@ double HoppingAStarPlanner::edge_cost(
   return xy_dist + p_.w_energy * (hop.e_inject + e_momentum);
 }
 
-// ---------------------------------------------------------------------------
 // momentum_aware search (stage 3 of docs/follow_planner_plan.md)
-// ---------------------------------------------------------------------------
 
 size_t HoppingAStarPlanner::first_hop_count()
 {
@@ -625,10 +616,8 @@ void HoppingAStarPlanner::momentum_neighbors(
         }
       }
 
-      // The least-injection angle, and bank_bins steeper ones that each land one
-      // speed bin faster: spending more on a short hop can carry the energy a
-      // later hop needs, where the least-injection angle alone would burn it
-      // with a sideways hop.
+      // The least-injection angle, and bank_bins steeper ones each landing one speed bin faster:
+      // spending more on a short hop can carry the energy a later hop needs
       double alphas[1 + kMaxBankBins];
       int n_alphas = 0;
       const double a0 = std::min(std::max(std::atan(min_energy_tan(X, Z)), alpha_floor), alpha_max);

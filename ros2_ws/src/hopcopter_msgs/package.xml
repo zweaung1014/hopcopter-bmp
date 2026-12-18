@@ -3,7 +3,7 @@
 <package format="3">
   <name>hopcopter_msgs</name>
   <version>0.1.0</version>
-  <description>Messages between the hopcopter planner and controller: HopPlan, the takeoff of every planned hop.</description>
+  <description>Messages between the hopcopter planner and controller: HopPlan (planner -> hopcopter: every planned hop's takeoff) and ApexDecision (hopcopter -> planner: each apex's waypoint decision).</description>
   <maintainer email="zweminhtetaung@gmail.com">zweminhtetaung</maintainer>
   <license>Apache-2.0</license>
 

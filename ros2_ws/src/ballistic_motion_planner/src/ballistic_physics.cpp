@@ -317,7 +317,7 @@ std::optional<ArcSamples> arc_samples(
     if (!map.is_within_bounds(cx, cy)) {
       return std::nullopt;  // centreline leaves the map
     }
-    // Nearest-cell lookup: truncate then clamp (matches Python int64 cast).
+    // Nearest cell: truncate then clamp (Python's int64 cast)
     int ci = static_cast<int>(std::trunc((cx - map.origin_x()) / res));
     int ri = static_cast<int>(std::trunc((cy - map.origin_y()) / res));
     ci = std::max(0, std::min(ci, map.cols() - 1));

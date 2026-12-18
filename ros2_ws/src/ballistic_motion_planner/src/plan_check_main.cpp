@@ -1,19 +1,10 @@
-// Offline check of the momentum_aware planner (stage 3 of
-// docs/follow_planner_plan.md). No ROS graph needed. Plans the node's maps and
-// three reference maps with the node's defaults (robot_params()), and checks
-// every plan:
-//  - every landing's tilt, the stop at the goal included, is within tau_max;
-//  - flown with chained, unbinned speeds (each leg speed from the previous
-//    hop's own landing speed, not its speed bin) for eta 0.71-0.85, every hop
-//    keeps the controller's 40 deg leg-angle guard, and its push stays within
-//    one push's capacity;
-//  - the three plans docs/follow_planner_plan.md expects come out unchanged.
-// It also reports search effort against the reference search on the same
-// problem. Then it plans on partial LiDAR maps (docs/lidar_mapping_plan.md,
-// stage 4): low_wall with the wall's shadow unseen but bounded, lilypads with
-// the pit unseen, an unmeasured start (the guard refuses it) and a goal not yet
-// seen (a frontier plan). On those, no hop may land on an unseen cell, and every
-// arc must clear the bound. Exits 1 if any check fails.
+// Offline check of the momentum_aware planner (stage 3, docs/follow_planner_plan.md), with the
+// node's defaults on its maps and three reference maps: every landing's tilt (the stop included)
+// within tau_max; flown with chained, unbinned speeds for eta 0.71-0.85, every hop within the
+// controller's 40 deg leg-angle guard and one push's capacity; the three expected plans
+// unchanged; search effort against the reference search. Then partial LiDAR maps (unseen shadow
+// and pit, an unmeasured start, an unseen goal): no landing on an unseen cell, every arc clears
+// the bound. --lidar-maps plans on mapper_check's maps. Exits 1 on a failure.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -80,7 +71,7 @@ struct Case
   std::string map;  // node maps: low_wall, flat; reference maps: ref:<name>
   double sx, sy, gx, gy;
   Path expect;      // the plan docs/follow_planner_plan.md expects; empty: none
-  bool reference_config = false;  // ballistic_parity_test's parameters
+  bool reference_config = false;  // config.py's values (see `reference` in main)
 };
 
 struct Run
@@ -134,11 +125,9 @@ struct Chain
   double max_tilt = 0.0;     // deg, flown landings including the stop
 };
 
-// Fly the plan with chained, unbinned speeds at this eta. The controller
-// (stage 4) re-solves each takeoff from its measured arrival: the planned v_h
-// (the planned apex and range), alpha_leg = acos(v_h / v_leg), and a push
-// that makes up the planned apex. If the leg alone already reaches the apex,
-// it flies the steep no-push root instead.
+// Fly the plan with chained, unbinned speeds at this eta, as the controller re-solves each takeoff:
+// the planned v_h, alpha_leg = acos(v_h / v_leg), a push making up the planned apex (or the steep
+// no-push root when the leg alone reaches it).
 Chain chain(const PlannerParams & p, const std::vector<Hop> & hops, double eta)
 {
   Chain out;
@@ -211,10 +200,8 @@ void print_plan(const Run & r, const PlannerParams & p)
 constexpr double kLidarEdgeMargin = 0.1, kUnseenMargin = 0.3, kLidarSteepNoise = 0.02;
 constexpr double kLidarEdgeMinDrop = 0.3;
 
-// ---- Plans on LiDAR maps the mapper built (docs/lidar_map_quality_plan.md, Fix 2) ----
-// mapper_check --map-out <dir> writes the map each scenario has at planning time;
-// this plans on it as the node would (its map contract, its target choice) and
-// checks every landing against the real terrain.
+// Plans on the maps mapper_check --map-out writes (docs/lidar_map_quality_plan.md, Fix 2), as the
+// node would, with every landing checked against the real terrain.
 struct LidarMargins
 {
   const char * name;
@@ -345,8 +332,8 @@ int main(int argc, char ** argv)
     }
   }
   std::vector<Case> cases = {
-    // The plans docs/follow_planner_plan.md expects (stage 3), as re-planned after
-    // the bottom/side clearance split (robot_radius 0.15, side 0.03, bottom 0.2).
+    // The plans docs/follow_planner_plan.md expects (stage 3), with robot_radius 0.15, side 0.03
+    // and bottom 0.2.
     {"low_wall (4,0)", "low_wall", 0, 0, 4.0, 0.0,
       {{0.05, 0.05}, {1.75, 0.05}, {3.35, 0.05}, {4.05, 0.05}}},
     {"low_wall (4,1.5)", "low_wall", 0, 0, 4.0, 1.5,
@@ -365,11 +352,13 @@ int main(int argc, char ** argv)
     {"low_stairs", "ref:low_stairs", 0.5, 2.5, 4.5, 2.5, {}},
     {"stairs", "ref:stairs", 0.5, 4.5, 4.5, 2.5, {}},
     {"tall_stairs", "ref:tall_stairs", 0.5, 2.5, 4.5, 2.5, {}},
-    // Search effort on the reference configuration (ballistic_parity_test's).
+    // Search effort on the reference configuration.
     {"stairs, reference config", "ref:stairs", 0.5, 4.5, 4.5, 2.5, {}, true},
   };
 
-  PlannerParams reference;  // ballistic_parity_test's configuration
+  // config.py's values, as ballistic_parity_test sets them (up to the rounding of steep_grade and
+  // e_inject_max, which come from PlannerParams' defaults here)
+  PlannerParams reference;
   reference.h_initial = 1.0;
   reference.min_apex = 0.3;
   reference.bottom_clearance = 0.05;
@@ -528,11 +517,8 @@ int main(int argc, char ** argv)
       [](double x, double) {return 0.4 * (3.6 - x) / 0.9 + 0.05;});
     check_partial("low_wall, shadow unseen (bound 0.45 -> 0.05)", lw, 0.0, 0.0, 4.0, 0.0);
 
-    // low_wall as the 2026-11-07 FAST-LIO run mapped it: the face hits raised the cell
-    // in front of the wall (0.35) and the one behind it (0.4), and the shadow beyond is
-    // bounded at the wall's height. The wall then reads as a 0.4 m platform from x 2.4
-    // to 2.8, and the planner landed on it; the robot came down on its front edge. No
-    // hop may land on x 2.3-2.9 now.
+    // low_wall as a FAST-LIO run mapped it (2026-11-07): face hits raise the cells either side of
+    // the wall, which reads as a 0.4 m platform from x 2.4 to 2.8. No hop may land on x 2.3-2.9.
     Map2D5 wt = known("low_wall");
     unsee(wt, [](double x, double, double) {return x >= 2.8 && x < 3.6;},
       [](double x, double) {return x < 3.0 ? 0.45 : 0.4 * (3.6 - x) / 0.6 + 0.05;});

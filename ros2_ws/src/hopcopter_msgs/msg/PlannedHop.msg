@@ -4,6 +4,7 @@ geometry_msgs/Point landing             # landing cell centre; z = ground [m]
 float64 heading                         # takeoff heading [rad, atan2(dy, dx)]
 float64 alpha_leg                       # leg launch angle above horizontal [rad]
 float64 v_leg                           # leg launch speed [m/s]: sqrt(eta) x the arrival speed
+                                        # (momentum_aware; the reference search: the arc's v_s)
 float64 v_h                             # horizontal speed of the arc [m/s]
 float64 target_apex                     # apex above the takeoff ground [m]: the marker's z
 float64 e_inject_per_kg                 # push energy, as an instant vertical kick [J/kg]

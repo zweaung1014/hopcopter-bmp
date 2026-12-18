@@ -1,14 +1,6 @@
-// C++ port of hopcopter-ballistic-planning/map2d5.py (Map2D5).
-//
-// A 2.5D map: a 2D grid of elevation values (meters). OBSTACLE (-1.0) is a
-// sentinel meaning an infinitely tall column, not an elevation. Unlike the
-// Python original, the map carries a world-frame origin offset (origin_x,
-// origin_y) for the bottom-left corner; the Python behavior is the special
-// case origin = (0, 0). Row/col indexing matches Python: [row][col] = [y][x].
-//
-// Pure C++ (no ROS) so the planner core is testable standalone. Derived
-// fields (steep mask, inflated field, normals, standable mask) are computed
-// on demand with no memo caches: the planner builds a fresh map per plan.
+// Port of hopcopter-ballistic-planning/map2d5.py: elevations [m] indexed [row][col] = [y][x];
+// OBSTACLE (-1.0) is an infinitely tall column. Unlike the Python, the map has a world origin
+// (its bottom-left corner; Python's is (0, 0)). Derived fields are computed on demand, no caches.
 #pragma once
 
 #include <cstddef>
@@ -44,19 +36,11 @@ public:
   double & at(int row, int col) {return grid_[static_cast<size_t>(row) * cols_ + col];}
   double at(int row, int col) const {return grid_[static_cast<size_t>(row) * cols_ + col];}
 
-  // Which cells hold measured terrain, the only ones a hop may land on
-  // (row-major, uint8). A LiDAR map's unseen cells carry their upper bound as
-  // their height, so the clearance test flies over them above it, but they are
-  // never standable. Empty (the default, and every hand-made map): all cells.
-  // edge_margin: landings keep this much more away from steep edges whose drop
-  // is at least edge_min_drop (all steep edges at 0): a rim seen from above can
-  // read a cell wider than it is (the LiDAR cannot see past it), and a miss there
-  // is a fall.
-  // unseen_margin: landings keep this far from unseen cells (they can hide a
-  // drop, e.g. right behind a wall whose shadow is bounded at the wall's height);
-  // at least the body radius.
-  // steep_noise: an edge is a height difference over min_grade * dist less
-  // steep_noise (an allowance for the map's height noise).
+  // The cells a hop may land on (row-major; empty = all, as on a hand-made map). A LiDAR map's
+  // unseen cells carry their upper bound as height: flown over, never landed on.
+  // edge_margin: extra distance from steep edges dropping >= edge_min_drop (a rim seen from above
+  // can read wider than it is). unseen_margin (>= the body radius): distance from unseen cells,
+  // which can hide a drop. steep_noise: subtracted from the edge threshold (map noise).
   void set_landable(
     std::vector<uint8_t> mask, double edge_margin = 0.0, double unseen_margin = 0.0,
     double steep_noise = 0.0, double edge_min_drop = 0.0)
@@ -73,8 +57,7 @@ public:
   }
   const std::vector<uint8_t> & landable_mask() const {return landable_;}
 
-  // Python: (row, col) = (clamp(int(y/res)), clamp(int(x/res))) — truncation
-  // toward zero (matches Python int()), then clamp into range.
+  // (row, col) = (clamp(int(y/res)), clamp(int(x/res))): truncates toward zero, then clamps.
   std::pair<int, int> world_to_grid(double x, double y) const;
   // Cell centers: (origin + (idx + 0.5) * res).
   std::pair<double, double> grid_to_world(int row, int col) const;
@@ -88,22 +71,16 @@ public:
     double x_min, double x_max, double y_min, double y_max);
   void set_obstacle_region(double x_min, double y_min, double x_max, double y_max);
 
-  // Boolean grid (row-major, uint8): which cells are terrain EDGES.
-  // A cell is steep iff some 8-neighbour differs by more than min_grade * dist
-  // (dist = res orthogonal, res*sqrt(2) diagonal); both cells of a pair are
-  // marked. OBSTACLE cells are steep unconditionally and so is anything
-  // adjacent to one; finite_only excludes obstacles and obstacle-adjacency.
+  // Terrain EDGES: both cells of any 8-neighbour pair differing by more than
+  // min_grade * dist - steep_noise; OBSTACLE cells and their neighbours unless finite_only.
   std::vector<uint8_t> steep_mask(double min_grade, bool finite_only) const;
 
   // True within `reach` of a true source cell (strict <, matching Python).
   std::vector<uint8_t> dilate_bool(const std::vector<uint8_t> & source, double reach) const;
 
-  // SHIPPED Python behavior (map2d5.py has the steep-edge dilation commented
-  // out with a "# TEMP" note): obstacle cells dilated by radius + clearance,
-  // finite steep edges block only themselves (no dilation). On a LiDAR map
-  // (set_landable), cells within max(radius, unseen_margin) of an unmeasured
-  // cell, or within edge_margin of a steep edge (one dropping at least
-  // edge_min_drop), are not standable either.
+  // As map2d5.py ships (its edge dilation is commented out, "# TEMP"): obstacles dilated by radius
+  // + clearance, steep edges block only themselves. On a LiDAR map, also not within
+  // max(radius, unseen_margin) of an unseen cell, nor edge_margin of a steep edge.
   std::vector<uint8_t> standable_mask(
     double radius, double clearance, double steep_grade) const;
 

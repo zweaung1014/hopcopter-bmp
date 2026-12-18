@@ -1,21 +1,9 @@
-// C++ port of HoppingAStarPlanner (hopcopter-ballistic-planning/
-// hopping_astar_planner.py). A* over (cell, speed_bin) states: energy carries
-// between hops, so a cell is one node PER arrival speed. Loop order, rounding,
-// and tie-breaking replicate the Python exactly so the two produce identical
-// paths, hop tables, and expansion counts on the same map (the parity test
-// pins this). One known, benign divergence: Python uses np.hypot in the
-// heuristic/edge-cost distance and this build of numpy differs from libm's
-// hypot by 1 ulp on some inputs, which can perturb expansion ORDER near
-// f-cost ties — paths and hop physics stay bit-identical, but n_expansions
-// may differ by a handful on large searches (observed: 25790 vs 25791 on the
-// stairs map; low_wall matches exactly). The A/B baseline knobs
-// (disable_clearance, mu=None, charge_momentum=false) are not ported —
-// always the full model.
-//
-// PlannerParams::momentum_aware switches to a search for the robot this repo
-// flies (stage 3 of docs/follow_planner_plan.md), which the reference planner
-// does not have. It departs from the reference's rule that every hop flies its
-// least-injection angle (banking). Off, the port runs unchanged.
+// Port of HoppingAStarPlanner (hopcopter-ballistic-planning/hopping_astar_planner.py): A* over
+// (cell, speed_bin) states. Loop order, rounding and tie-breaking replicate the Python, so paths,
+// hop tables and expansion counts match (ballistic_parity_test); numpy's hypot differs from
+// libm's by 1 ulp on some inputs, which can move n_expansions by a few on large maps. The A/B
+// knobs are not ported. momentum_aware switches to a search for the robot this repo flies
+// (stage 3, docs/follow_planner_plan.md); off, the port runs unchanged.
 #pragma once
 
 #include <cmath>
@@ -35,68 +23,52 @@ struct PlannerParams
 {
   // Edge-cost exchange rate, m per J.
   double w_energy = 0.84;
-  // Ballistic / clearance.
   double g = 9.81;
   double V_max = 7.345;         // global backstop; derive from the others
   double mu = 1.2;
   double robot_radius = 0.03;
   double leg_length = 0.4;
   // Bottom clearance: the gap the foot's arc keeps above the inflated terrain.
-  double bottom_clearance = 0.5;  // was 0.2 (as min_clearance_gate)
-  // Side clearance: terrain edges are inflated sideways by robot_radius +
-  // side_clearance (and NaN cells dilated by it for standability). The
-  // reference planner uses one gate for both, so its default equals it.
+  double bottom_clearance = 0.5;
+  // Terrain edges are inflated sideways by robot_radius + side_clearance (and OBSTACLE cells
+  // dilated by it for standability). The reference uses one gate for both.
   double side_clearance = 0.5;
   double steep_grade = 1.7320508075688772;  // tan(60 deg)
   double arc_max_step = 0.05;
-  // Terrain constrains an arc only where it is more than this above both
-  // endpoints. The reference planner uses 0, which is right on a hand-made map;
-  // on a LiDAR map flat ground is a few mm rough, and at 0 a bump of 3 mm next to
-  // the takeoff asked the full bottom_clearance there: a vertical launch.
+  // Terrain constrains an arc only where it is more than this above both endpoints (reference: 0;
+  // a LiDAR map's few-mm roughness would otherwise force vertical launches).
   double clearance_active_tol = 0.0;
-  // From a takeoff that lies inside the inflation (an obstacle or edge within its
-  // reach), the arc's first clearance_start_exempt metres read the terrain itself
-  // rather than the inflated field (arc_samples): otherwise a robot that landed next
-  // to a pole could never hop away (2026-11-07 maze run: it landed 0.21 m from one
-  // and no hop was feasible). 0 for the reference planner; the robot's is the
-  // inflation's reach. Takeoffs outside the inflation are unaffected.
+  // From a takeoff inside the inflation, the arc's first clearance_start_exempt m read the bare
+  // terrain (arc_samples), so a robot beside a pole can hop away (reference: 0).
   double clearance_start_exempt = 0.0;
-  // Energy chain.
   double mass = 0.8;
   double eta = 0.7;
   double e_inject_max = 7.848;
   double min_apex = 0.7;
   double h_initial = 0.8;
-  double V_g_max = 7.004;       // derive: sqrt(2 g MAX_LANDING_APEX)
+  double V_g_max = 7.004;       // derived, sqrt(2 g max landing apex); callers set it
   double speed_bin = 0.25;
-  // Neighbor generation.
   double hop_scan_step = 0.1;
   double hop_scan_step_ref_radius = 1.0;
   double min_hop_radius = 0.0;
 
-  // The robot this repo flies (stage 3 of docs/follow_planner_plan.md). false
-  // runs the reference search unchanged (ballistic_parity_test pins it). true:
-  //  - the push is vertical (feasible_alpha_interval_vertical_push), the leg
-  //    angle is at least alpha_leg_min, and no hop injects more than one push
-  //    delivers (push);
-  //  - the start's arrival speed is the landing from a warm-up apex of
-  //    h_initial, sqrt(2 g h_initial): the push, not the leg, sustains it;
-  //  - every landing must redirect the robot into its next hop within tau_max
-  //    of tilt under hopcopter's stance model. The start is a vertical arrival,
-  //    and the goal must allow a stop. Each state keeps the arrival direction of
-  //    its cheapest path; the key stays (cell, speed bin);
-  //  - besides the least-injection angle, each hop tries bank_bins steeper
-  //    angles, each landing one speed bin faster.
+  // The robot this repo flies (false: the reference search, pinned by ballistic_parity_test):
+  //  - a vertical push, leg angle >= alpha_leg_min, at most one push's injection per hop;
+  //  - the start arrives at sqrt(2 g h_initial), from a warm-up apex;
+  //  - every landing redirects into its next hop within tau_max of tilt (stance model); the start
+  //    is a vertical arrival and the goal a stop. Each state keeps its cheapest path's arrival
+  //    direction; the key stays (cell, speed bin);
+  //  - each hop also tries bank_bins steeper angles, each landing one speed bin faster.
   bool momentum_aware = false;
   double alpha_leg_min = 42.0 * M_PI / 180.0;  // the controller's 40 deg guard, plus margin
   PushModel push;
-  double k2 = 2.469;                     // stance model, as hopcopter.py builds it
+  double k2 = 2.469;                     // stance model (fcn1's k2); hopcopter flies stage 4's refit
   double tau_max = 20.0 * M_PI / 180.0;  // landing tilt cap (D4)
   int bank_bins = 4;
 };
 
-// The robot this repo flies: the node's defaults. PlannerParams' own defaults
-// stay the reference planner's.
+// The robot's parameters (the node's defaults). PlannerParams' defaults give the reference
+// search's switches; the parity test sets the reference's physical values itself.
 PlannerParams robot_params();
 
 // Arrival speed the search seeds the start with.
@@ -133,10 +105,9 @@ public:
     const Map2D5 & map, std::pair<double, double> start,
     std::pair<double, double> goal, const PlannerParams & params);
 
-  // Runs A*. Returns the path as world (x, y) waypoints (cell centers; first
-  // = start cell, last = goal cell), or nullopt. path_hops() then has one
-  // entry per edge. Read the takeoff angle from there — never re-derive it
-  // from the endpoints (it depends on the whole path leading up to the hop).
+  // Runs A*: world (x, y) waypoints (cell centres, start to goal), or nullopt; path_hops() has one
+  // entry per edge. Read the takeoff angle from path_hops(), never re-derive it from the
+  // endpoints: it depends on the whole path leading up to the hop.
   std::optional<std::vector<std::pair<double, double>>> plan();
 
   const std::vector<Hop> & path_hops() const {return path_hops_;}
@@ -150,8 +121,7 @@ public:
   // momentum_aware: hops dropped for their landing tilt, and for their push
   long n_tilt_rejects() const {return n_tilt_rejects_;}
   long n_push_rejects() const {return n_push_rejects_;}
-  // momentum_aware: the search found a path, but its re-check with the exact
-  // arrival directions failed, so plan() returned nullopt
+  // momentum_aware: the path's re-check with exact arrival directions failed (plan() -> nullopt)
   bool recheck_failed() const {return recheck_failed_;}
   double path_cost() const {return path_cost_;}
   double v_g_initial() const {return v_g_initial_;}

@@ -25,7 +25,6 @@ Map2D5::Map2D5(
 
 std::pair<int, int> Map2D5::world_to_grid(double x, double y) const
 {
-  // Python int() truncates toward zero; std::trunc matches exactly.
   int col = static_cast<int>(std::trunc((x - origin_x_) / resolution_));
   int row = static_cast<int>(std::trunc((y - origin_y_) / resolution_));
   col = std::max(0, std::min(col, cols_ - 1));
@@ -86,9 +85,7 @@ std::vector<uint8_t> Map2D5::steep_mask(double min_grade, bool finite_only) cons
 
   const double res = resolution_;
   const double diag = res * std::sqrt(2.0);
-  // Four offsets cover all eight neighbours; each pair marks both ends.
-  // Pairs (a=(r,c), b=(r+dr, c+dc)): east (0,+1), north (+1,0), NE (+1,+1),
-  // NW (a=(r,c+1), b=(r+1,c)) — mirroring the Python slice pairs.
+  // Four offsets cover all eight neighbours (Python's slice pairs); each pair marks both ends
   struct Off {int a_dc; int b_dr; int b_dc; double dist;};
   const Off offs[4] = {
     {0, 0, 1, res},    // east:  a=(r,c),   b=(r,c+1)
@@ -133,8 +130,7 @@ std::vector<uint8_t> Map2D5::dilate_bool(
     for (int dc = -r_cells; dc <= r_cells; ++dc) {
       if (std::hypot(static_cast<double>(dr), static_cast<double>(dc)) *
         resolution_ >= reach) {continue;}
-      // out[r][c] |= source[r + dr][c + dc] (out-of-bounds source = false),
-      // matching the padded-shift idiom in Python.
+      // out[r][c] |= source[r + dr][c + dc], out of bounds false (Python's padded shift)
       const int r_lo = std::max(0, -dr), r_hi = std::min(rows_, rows_ - dr);
       const int c_lo = std::max(0, -dc), c_hi = std::min(cols_, cols_ - dc);
       for (int r = r_lo; r < r_hi; ++r) {
@@ -156,8 +152,6 @@ std::vector<uint8_t> Map2D5::standable_mask(
   std::vector<uint8_t> obs(grid_.size());
   for (size_t i = 0; i < grid_.size(); ++i) {obs[i] = grid_[i] == OBSTACLE;}
   const auto obstacle_blocked = dilate_bool(obs, reach);
-  // Shipped Python behavior ("# TEMP" in map2d5.py): steep edges are NOT
-  // dilated — a finite steep edge blocks only its own cell.
   const auto edge_blocked = steep_mask(steep_grade, true);
 
   std::vector<uint8_t> out(grid_.size());
@@ -165,9 +159,7 @@ std::vector<uint8_t> Map2D5::standable_mask(
     out[i] = !obstacle_blocked[i] && !edge_blocked[i];
   }
   if (!landable_.empty()) {
-    // A landing needs measured terrain under the whole body: an unseen cell can
-    // hide a drop (a wall's top looks like a platform when the bound behind it
-    // is as high as the wall).
+    // A landing needs measured terrain under the whole body (an unseen cell can hide a drop)
     std::vector<uint8_t> unseen(grid_.size());
     for (size_t i = 0; i < grid_.size(); ++i) {unseen[i] = !landable_[i];}
     const auto near_unseen = dilate_bool(unseen, std::max(radius, unseen_margin_));

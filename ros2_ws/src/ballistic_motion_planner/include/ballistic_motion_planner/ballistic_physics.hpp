@@ -1,8 +1,6 @@
-// C++ port of the pure ballistic-trajectory functions in
-// hopcopter-ballistic-planning/hopping_astar_planner.py (Campana & Laumond
-// 2016 BEAM + this robot's energy chain). Straight transcriptions; the Python
-// docstrings are the authoritative derivations. The diagnostic `trace`
-// machinery is deliberately not ported (the planner always passes None).
+// Port of the ballistic functions in hopcopter-ballistic-planning/hopping_astar_planner.py
+// (Campana & Laumond 2016 + this robot's energy chain); its docstrings hold the derivations.
+// `trace` is not ported.
 #pragma once
 
 #include <optional>
@@ -47,12 +45,11 @@ double injection_energy(double v_s, double v_s_min, double mass);
 double max_hop_radius(
   double v_g_in, double eta, double e_inject_max, double mass, double g, double V_max);
 
-// Feasible takeoff-angle interval [alpha_min, alpha_max], or nullopt.
-// Gate order matches Python: E1/E2 energy band, E3 min-apex, (4) landing
-// speed, (1) takeoff cone, (2) landing cone; interval shrunk by kAlphaEps.
+// Feasible takeoff-angle interval, or nullopt. Gates in Python's order: E1/E2 energy band, E3
+// min-apex, (4) landing speed, (1) takeoff cone, (2) landing cone; shrunk by kAlphaEps.
 std::optional<Interval> feasible_alpha_interval(
   double X, double Z, double V_max, double g,
-  double mu,                       // friction coefficient (always used here)
+  double mu,                       // friction coefficient
   const Normal & n_s, const Normal & n_g,
   double theta,
   double v_s_min, double e_inject_max, double mass,
@@ -67,53 +64,38 @@ struct ArcSamples
   bool any_active;
 };
 
-// March the hop centreline and read the inflated field along it. Step is
-// clamped to min(max_step, resolution / 3) — the /3 is a hard requirement
-// (the T_req pole at the endpoints; see the Python docstring). nullopt when
-// the centreline leaves the map or the hop is degenerate. A sample is active
-// (constrains the arc) where the field is more than active_tol above both
-// endpoints; the reference planner uses 0.
-// Within start_exempt of the takeoff (along the centreline) the samples read the
-// terrain itself, not the sideways-inflated field: the robot already stands
-// there, so an obstacle beside it (inside the inflation) must not stop it hopping
-// away, while one under the arc still does. The reference planner uses 0.
+// The inflated field along the hop centreline, every min(max_step, resolution / 3) (the /3 is
+// required: the T_req pole at the endpoints). nullopt when the centreline leaves the map or the
+// hop is degenerate. A sample is active where the field is more than active_tol above both
+// endpoints. The first start_exempt m read the bare terrain: an obstacle beside the standing
+// robot (inside the inflation) must not stop it hopping away. The reference uses 0 for both.
 std::optional<ArcSamples> arc_samples(
   double x_s, double y_s, double t_s,
   double x_g, double y_g, double t_g,
   const Map2D5 & map, const std::vector<double> & inflated, double max_step,
   double active_tol = 0.0, double start_exempt = 0.0);
 
-// Shallowest takeoff angle whose arc clears the (inflated) terrain, in closed
-// form. -inf when nothing constrains; nullopt when the centreline leaves the
-// map. Caller clamps into [alpha_min, alpha_max]. active_tol as in arc_samples.
+// Shallowest takeoff angle whose arc clears the inflated terrain, in closed form: -inf when
+// nothing constrains, nullopt off the map. The caller clamps it into [alpha_min, alpha_max].
 std::optional<double> clearance_floor_alpha(
   double x_s, double y_s, double t_s,
   double x_g, double y_g, double t_g,
   const Map2D5 & map, const std::vector<double> & inflated,
   double gate, double max_step, double active_tol = 0.0, double start_exempt = 0.0);
 
-// ---------------------------------------------------------------------------
-// The hop the robot flies (stage 3 of docs/follow_planner_plan.md). Not in the
-// reference planner; the search uses these only when momentum_aware is set.
-// ---------------------------------------------------------------------------
+// The hop the robot flies (stage 3, docs/follow_planner_plan.md); used only when momentum_aware.
 
 struct Vec3
 {
   double x, y, z;
 };
 
-// Vertical-push model. The robot pushes level after liftoff, so the leg alone
-// supplies the horizontal speed: it launches at alpha_leg with
-// v_leg = sqrt(eta) v_g_in, and the push acts as an instant vertical kick. The
-// arc, apex, landing angle and injection come out as in feasible_alpha_interval
-// (the same parabola, and e = m/2 (v_s^2 - v_leg^2) is the same number), so
-// gates E1/E2/E3/(4)/(2) are unchanged. Only the takeoff cone (1) moves from the
-// arc angle to alpha_leg = acos(v_h / v_leg), which bounds tan(alpha) in
-// closed form:
+// Vertical push: the leg alone supplies v_h, launching at alpha_leg with v_leg = sqrt(eta) v_g_in,
+// and the push is an instant vertical kick. Gates E1/E2/E3/(4)/(2) are as in
+// feasible_alpha_interval; the takeoff cone (1) applies to alpha_leg = acos(v_h / v_leg):
 //   v_h <= v_leg cos(lo)  <=>  tan(alpha) >= Z/X + g X / (2 v_leg^2 cos^2 lo)
-// and likewise a ceiling from hi. lo is the higher of the cone's lower edge and
-// alpha_leg_min (the controller's margin); hi is the cone's upper edge, capped
-// at vertical. v_s_min is v_leg.
+// and a ceiling from hi. lo = max(cone's lower edge, alpha_leg_min, 0); hi = the cone's upper
+// edge, capped at vertical. v_s_min is v_leg.
 std::optional<Interval> feasible_alpha_interval_vertical_push(
   double X, double Z, double V_max, double g,
   double mu,
@@ -122,9 +104,8 @@ std::optional<Interval> feasible_alpha_interval_vertical_push(
   double v_s_min, double e_inject_max, double mass,
   double min_apex, double V_g_max, double alpha_leg_min);
 
-// The push stage 2 measured (PWM 30000, cut off at the target apex, capped at
-// t_max): its injection above the idle coast fits a level push at accel for
-// the push time plus t_offset, against g, from the leg's vertical speed.
+// Stage 2's push (PWM 30000, cut at the target apex, capped at t_max): a level push at accel for
+// the push time plus t_offset, against g.
 struct PushModel
 {
   double accel = 7.55;       // m/s^2, effective specific thrust (motor model 7.98)
@@ -137,11 +118,8 @@ struct PushModel
 // the cap or to the apex, whichever comes first.
 double push_capacity(double v_z0, const PushModel & push, double g);
 
-// Hopcopter's stance model (JumpLib JumpingModel3D.fcn1 with
-// InPlaneJumpingModel(k1, k2)). The stance turns the velocity from -v_in to the
-// takeoff direction d_out, an angle theta_v, and the body z axis at touchdown
-// sits theta_v / k2 of the way from -v_in toward d_out. k1 sets only the
-// liftoff attitude, which the planner does not use.
+// Hopcopter's stance model (fcn1): the stance turns -v_in into d_out by theta_v, and the body z
+// axis at touchdown sits theta_v / k2 of the way from -v_in toward d_out.
 struct Stance
 {
   Vec3 axis;       // body z axis at touchdown, world frame (unit)

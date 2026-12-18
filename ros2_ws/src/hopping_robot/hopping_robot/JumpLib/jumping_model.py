@@ -15,8 +15,7 @@ def slerp(a, b, s):
 
 class InPlaneJumpingModel:
     def __init__(self, k1, k2):
-        # simplest linear jumping model, the landing velocity does not affect the model,
-        # see input_theta_l() for details
+        # Linear model: theta_v = k2 theta_l, independent of the landing speed
         self._k1 = k1
         self._k2 = k2
 
@@ -59,21 +58,17 @@ class JumpingModel3D:
         self.tol = 0.0001
 
     def fcn1(self, v_landing, v_takeoff_dir):
-        # V_landing = np.array([x_dot, y_dot, z_dot])
-        # V_takeoff_dir = np.array([x_dot, y_dot, z_dot])
-
         p_dot_ld = np.linalg.norm(v_landing)
 
         # Find the rotation axis between landing and takeoff
         v_surface = np.cross(- v_landing, v_takeoff_dir)
-        v_surface_norm = np.linalg.norm(v_surface) #normalize
+        v_surface_norm = np.linalg.norm(v_surface)
 
         if v_surface_norm < self.tol:
             v_surface = np.array([1, 0, 0])
         else:
             v_surface = v_surface / v_surface_norm
-        # Find the angle between landing and takeoff directions
-        theta_v = math.atan2(v_surface_norm, np.dot(- v_landing, v_takeoff_dir))  # theta_v
+        theta_v = math.atan2(v_surface_norm, np.dot(- v_landing, v_takeoff_dir))
 
         self.model.input_theta_v(theta_v, p_dot_ld)
         r = Rotation.from_rotvec(self.model.theta_l * v_surface)
@@ -83,7 +78,8 @@ class JumpingModel3D:
 
         return landing_attitude_z_b, v_takeoff
 
-# new jumping planner with large jump ability
+# Holds the commanded roll/pitch for the apex log, and the stage-1 tilt guard the tests compare
+# against
 class LinearJumpingController:
     def __init__(self, high_ballistic_enable = True, model=None, g=9.81, velocity_gain = 0.85, normal_gain = 0.9):
         # parameters

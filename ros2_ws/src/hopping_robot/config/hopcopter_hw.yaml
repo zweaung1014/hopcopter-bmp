@@ -1,8 +1,7 @@
-# hopcopter on the real robot (docs/hardware_plan.md, "hopcopter on hardware"):
+# hopcopter on the real robot (docs/hardware_plan.md):
 #   ros2 run hopping_robot hopcopter --ros-args --params-file \
 #     $(ros2 pkg prefix hopping_robot)/share/hopping_robot/config/hopcopter_hw.yaml
-# Anything not set here keeps the sim's default (hopcopter.py). "measure": a first guess until the
-# stage that measures it (H2-H4; calibrate_hops.py reads the run's CSVs).
+# Unset keys keep the sim's defaults. "measure": a first guess until H2-H4 (calibrate_hops.py).
 /hopcopter:
   ros__parameters:
     debug_prints: false
@@ -11,7 +10,7 @@
     topics.odom: /hopcopter/odom
     topics.imu: /hopcopter/imu
     topics.cmd: /cf_1/cmd_vel_legacy
-    wait_for_cf_pose: false        # the firmware's pose is not logged over the radio
+    wait_for_cf_pose: false        # don't wait for /cf_1/pose (its cf_* CSV columns fill once it arrives)
     velocity_source: odom          # hopcopter_state's velocity, not the pose differentiated here
 
     # The reference's thrusts: bidirectional ESCs, zero at 32750

@@ -1,30 +1,17 @@
 """Takeoff solve at the steering apex (stage 4 of docs/follow_planner_plan.md).
 
-The planner says where each hop lands and how high it peaks, and HopPlan adds the takeoff and
-landing it planned. At the apex before each landing the controller re-solves that takeoff from
-what the robot is actually doing: the predicted foot touchdown P and the arrival velocity v_in.
-
-- The leg launches at v_leg = sqrt(eta) |v_in| along d_out = (cos a cos psi, cos a sin psi, sin a);
-  a is the leg angle alpha_leg, and eta grows with the redirection. The stance model (fcn1) gives
-  the landing attitude that turns the arrival into d_out.
-- The push after liftoff is level, so it adds only vertical speed and is cut off at the apex H. The
-  leg alone supplies the horizontal speed v_h = v_leg cos a.
-- The flight time comes from the push model (a finite push climbs slower than a ballistic arc) and
-  the g' of each phase: 9.55 for the idle coast, less for a fall steered at a tilt.
-
-Three effects that would otherwise put landings long are part of the same forward model: the stance
-moves the CoM forward (the liftoff CoM sits ahead of the touchdown CoM), the push kicks the robot
-forward while the body is still tilted after liftoff, and the finite push lengthens the climb.
-
-Plain numpy, so the solve can be unit-tested without ROS."""
+From the predicted foot touchdown P and arrival v_in, find the leg launch whose next touchdown hits
+the target at its apex. The leg launches at v_leg = sqrt(eta) |v_in| along d_out (leg angle
+alpha_leg), with the landing attitude from the stance model (fcn1). The push is level, so the leg
+alone supplies v_h. The forward model includes the stance's CoM shift, the tilted push's kick after
+liftoff, the finite push's slower climb, and the g' of each phase. Plain numpy, unit-tested."""
 
 import math
 
 import numpy as np
 
-# Tilt after liftoff, over the liftoff tilt, every LIFT_DT from liftoff. The body keeps rotating
-# for ~40 ms after a forward liftoff, then levels. Stage 2's four 30000 pushes after a vertical
-# arrival (16:59 and 17:06 runs) all follow this within 0.05.
+# Tilt after liftoff over the liftoff tilt, every LIFT_DT: the body keeps rotating ~40 ms after a
+# forward liftoff, then levels (stage 2's pushes follow it within 0.05)
 LIFT_TILT = (1.0, 1.11, 1.15, 1.08, 0.93, 0.74, 0.57, 0.45, 0.35, 0.27, 0.20, 0.14, 0.09, 0.06,
              0.02, 0.0)
 LIFT_DT = 0.02
@@ -72,27 +59,22 @@ class Takeoff:
 
 
 class HopModel:
-    """The hop the robot flies, with the constants it was measured with.
+    """The hop the robot flies, with its measured constants (stages 0-4; CHANGELOG).
 
-    eta, eta_turn, eta_ramp: stance energy ratio. eta in place and up to the redirection angle
-                  eta_ramp[0], rising linearly to eta_turn at eta_ramp[1] [rad]. Stage 4 measured
-                  0.765 at theta_v 15-35 deg (48 stances), 0.787 at 45-55 (24) and 0.816 at 55-65
-                  (12); stage 0 measured 0.767 in place.
+    eta, eta_turn, eta_ramp: stance energy ratio: eta up to the redirection angle eta_ramp[0],
+                  rising linearly to eta_turn at eta_ramp[1] [rad] (stage 4)
     k1, k2:       stance model: the landing attitude sits theta_v / k2, and the liftoff attitude
-                  k1 theta_v / k2, from -v_in toward the takeoff direction. Stage 4 measured k1 1.50
-                  and k2 2.46-2.55 (bins of descent angle under 70 deg; straight continuation
-                  high, doglegs low); 2.53 landed with the least bias (fcn1's were 1.688 and 2.469).
-    k2_vertical, k2_ramp: k2 after a near-vertical arrival (2.70 over 13 stances at 84-90 deg of
-                  descent), reached linearly between the descent angles k2_ramp [rad]
+                  k1 theta_v / k2, from -v_in toward the takeoff direction (stage 4; fcn1's were
+                  1.688 and 2.469)
+    k2_vertical, k2_ramp: k2 after a near-vertical arrival, reached linearly between the descent
+                  angles k2_ramp [rad]
     leg:          touchdown CoM height on an upright leg [m]
     g:            gravity the push works against [m/s^2] (the stage 2 push fit used Gazebo's 9.8)
     g_up:         g' of the idle coast after the push [m/s^2]
-    g_down, g_down_tilt: g' of a fall steered at tilt t is g_down - g_down_tilt (1 - cos t); stage 0
-                  measured 9.55 level, 9.33 at 19 deg and 8.99 at 30 deg
-    push_accel:   effective push [m/s^2] (stage 2's fit to 75 pushes at 30000); push_max: cap [s]
-    kick_accel:   the push's horizontal kick per sin(liftoff tilt) [m/s^2] (stage 4's fit to 63
-                  pushed liftoffs, RMS 0.017 m/s; lower than the push because the motors are
-                  still spinning up while the tilt is largest)
+    g_down, g_down_tilt: g' of a fall steered at tilt t is g_down - g_down_tilt (1 - cos t) (stage 0)
+    push_accel:   effective push [m/s^2] (stage 2, at 30000); push_max: cap [s]
+    kick_accel:   the push's horizontal kick per sin(liftoff tilt) [m/s^2] (stage 4; below the push
+                  because the motors are still spinning up while the tilt is largest)
     alpha_min:    smallest leg angle the stance can launch [rad]
     """
 
@@ -112,8 +94,6 @@ class HopModel:
         f = np.interp(self._t, np.arange(len(lift_tilt)) * lift_dt, lift_tilt, right=0.0)
         self._F = np.concatenate(([0.0], np.cumsum(0.5 * (f[1:] + f[:-1]) * 0.001)))
         self._G = np.concatenate(([0.0], np.cumsum(0.5 * (self._F[1:] + self._F[:-1]) * 0.001)))
-
-    # ---- pieces of the forward model ----
 
     def eta_at(self, theta_v):
         """Stance energy ratio at a redirection angle theta_v [rad] (see the class docstring)."""
@@ -159,16 +139,14 @@ class HopModel:
     def kick(self, tilt_lift, t_push, t_end):
         """Horizontal speed the push adds along the liftoff tilt, and the distance that adds by
         t_end after liftoff. The push is commanded level, but the body is still tilted after
-        liftoff: the thrust's horizontal part, kick_accel sin(tilt(t)), with tilt(t) the liftoff
-        tilt times the lift profile."""
+        liftoff: the thrust's horizontal part is kick_accel sin(liftoff tilt) times the lift
+        profile."""
         if t_push <= 0.0 or tilt_lift <= 0.0:
             return 0.0, 0.0
         s = self.kick_accel * math.sin(tilt_lift)
         F = float(np.interp(t_push, self._t, self._F))
         G = float(np.interp(t_push, self._t, self._G))
         return s * F, s * (G + F * (t_end - t_push))
-
-    # ---- the hop ----
 
     def forward(self, p, v_in, d_out, h, dz=0.0, z_next=(0.0, 0.0, 1.0)):
         """Where a leg takeoff along d_out from a touchdown at p lands.
@@ -329,7 +307,7 @@ class HopModel:
         return slerp(d_out, u_continue, hi), tilt
 
 
-# ---- clearance re-check (the planner's test, on the controller's copy of the map) ----
+# Clearance re-check: the planner's test, on the controller's copy of the map
 
 def steep_mask(grid, res, min_grade=math.tan(math.radians(60.0)), steep_noise=0.0):
     """The planner's terrain edges (Map2D5::steep_mask): both cells of every 8-neighbour pair whose
@@ -351,10 +329,8 @@ def steep_mask(grid, res, min_grade=math.tan(math.radians(60.0)), steep_noise=0.
 
 
 def composed_terrain(elevation, upper_bound=None):
-    """The terrain the planner's clearance test sees on a LiDAR map (docs/lidar_mapping_plan.md,
-    "The map contract"): the measured height where there is one, else the upper bound the rays
-    put on an unseen cell, else NaN (unseen and unbounded: an obstacle, as dilate() treats NaN).
-    Without a bound layer (a hand-made map) the elevation is returned unchanged."""
+    """The terrain the planner's clearance test sees on a LiDAR map: the measured height, else
+    the upper bound, else NaN (an obstacle). A hand-made map (no bound) is returned unchanged."""
     if upper_bound is None:
         return elevation
     return np.where(np.isfinite(elevation), elevation, upper_bound)
@@ -384,15 +360,13 @@ def clearance_apex(field, origin, res, p, target, ground_p, ground_t, gate, max_
                    active_tol=0.0, terrain=None, start_exempt=0.0):
     """The least apex, above the takeoff ground, at which the hop from p to target passes the
     planner's clearance test (clearance_floor_alpha): wherever the dilated terrain under the
-    centreline is more than active_tol above both ends (the planner's clearance.active_tolerance:
-    0.05 for the robot, which a LiDAR map's few-mm roughness needs), the parabola through both
-    ends must clear it by gate. -inf when
-    no terrain constrains the hop. field[i, j] is the dilated terrain of the cell whose lower corner
-    is origin + (i, j) res. Points off the map do not constrain it: the planner never plans there,
-    and the controller's map has nothing to say about them. If the takeoff's own cell lies inside
-    the inflation (an obstacle or edge beside it), the first start_exempt metres read `terrain`
-    (the undilated grid, NaN = obstacle) instead, as the planner's clearance.start_exempt does:
-    a robot that landed next to a pole can still hop away from it."""
+    centreline is more than active_tol above both ends (clearance.active_tolerance), the parabola
+    through both ends must clear it by gate. -inf when no terrain constrains the hop.
+
+    field[i, j] is the dilated terrain of the cell whose lower corner is origin + (i, j) res.
+    Points off the map do not constrain the hop. If the takeoff's own cell lies inside the
+    inflation, the first start_exempt metres read `terrain` (undilated, NaN = obstacle) instead,
+    as the planner's clearance.start_exempt does, so a robot beside a pole can hop away."""
     p = np.asarray(p, dtype=float)
     target = np.asarray(target, dtype=float)
     X = float(np.linalg.norm(target - p))
@@ -423,7 +397,7 @@ def clearance_apex(field, origin, res, p, target, ground_p, ground_t, gate, max_
     if max_t == -math.inf:
         return -math.inf
     if max_t == math.inf:
-        return math.inf    # an infinitely tall cell under the arc: no apex clears it (was NaN)
+        return math.inf    # an infinitely tall cell under the arc: no apex clears it
     # The parabola z(u) = a u - k u^2 through (X, Z) with launch slope a peaks at a^2 / (4 k)
     k = (max_t * X - Z) / (X * X)
     if k <= 0.0 or max_t / (2.0 * k) >= X:

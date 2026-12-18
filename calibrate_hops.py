@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
 """
-Stage 0 calibration from one hopcopter run (see docs/follow_planner_plan.md, stage 0).
+Calibration report for one hopcopter run (docs/follow_planner_plan.md, stages 0, 2 and 4).
 
-Reads the per-tick CSV that hopcopter writes to position_attitude_tracking/ and reports:
-  - real-time factor: sim time (odom/IMU stamps) against wall time
-  - g': effective gravity in unpowered flight (idle thrust), from quadratic fits of z(t)
-  - eta: stance energy ratio (v_liftoff / v_touchdown)^2, per stance, with the landing
-    speed, landing tilt and redirection angle
-  - odom twist frame and window: which of world / heading / body frame, differentiated over
-    which window W, matches the twist
-  - push thrust: IMU specific force during pushes against the motor model
-  - command-to-thrust latency: push cutoff tick against the IMU specific-force drop
-  - /cf_1/pose against Gazebo ground truth
-  - stage 2 push cutoff: the lead each push implies, apex error per target, 3->2 transitions
-    during a push, injection available within the 0.4 s cap against liftoff speed, and the
-    horizontal speed a push adds after a tilted liftoff
-  - the matching apex_decisions_<ts>.csv, one row per apex
+From the per-tick CSV in position_attitude_tracking/: the real-time factor, g' of unpowered
+flight, eta per stance, the odom twist's frame and window, push thrust and cutoff latency, the
+stage 2 push cutoff (lead, apex error, capacity, the kick after a tilted liftoff), each steered
+hop against the stage 4 takeoff solve and the plan, /cf_1/pose against Gazebo, and the matching
+apex_decisions_<ts>.csv.
 
 Usage:
     python calibrate_hops.py                          # latest file in position_attitude_tracking/
@@ -35,9 +26,6 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-# ──────────────────────────────────────────────────────────────────────
-# CONFIG
-# ──────────────────────────────────────────────────────────────────────
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 ATT_DIR = os.path.join(REPO_ROOT, "data", "data_ballistic_planner", "position_attitude_tracking")
 DEC_DIR = os.path.join(REPO_ROOT, "data", "data_ballistic_planner", "hop_tracking")
@@ -56,10 +44,6 @@ Z_LO = 0.366         # liftoff CoM height; apex heights are above it
 TICK = 0.01          # control period
 PUSH_CAP = 0.4       # t_max
 
-
-# ──────────────────────────────────────────────────────────────────────
-# HELPERS
-# ──────────────────────────────────────────────────────────────────────
 
 def latest_csv(directory: str) -> str:
     """Return the path to the most recently modified .csv in *directory*."""
@@ -118,9 +102,8 @@ def stats(values, fmt="{:.3f}"):
 
 
 def rot_zyx(yaw, pitch, roll):
-    """Body-to-world rotation Rz(yaw) Ry(pitch) Rx(roll) [rad]: intrinsic ZYX, the convention of
-    hopcopter's logged act_*/cf_* angles since the yaw fix. (Older logs hold scipy's extrinsic
-    as_euler('zyx') angles, which agree with it to second order while the heading is near 0.)"""
+    """Body-to-world rotation Rz(yaw) Ry(pitch) Rx(roll) [rad]: intrinsic ZYX, as hopcopter logs
+    act_*/cf_* (pre-yaw-fix logs: extrinsic, the same to second order near heading 0)."""
     cy, sy = np.cos(yaw), np.sin(yaw)
     cp, sp = np.cos(pitch), np.sin(pitch)
     cr, sr = np.cos(roll), np.sin(roll)
@@ -130,10 +113,6 @@ def rot_zyx(yaw, pitch, roll):
         [-sp, cp * sr, cp * cr],
     ])
 
-
-# ──────────────────────────────────────────────────────────────────────
-# ANALYSES
-# ──────────────────────────────────────────────────────────────────────
 
 def find_stances(az):
     """(first stance tick, first airborne tick after it) for each contact."""

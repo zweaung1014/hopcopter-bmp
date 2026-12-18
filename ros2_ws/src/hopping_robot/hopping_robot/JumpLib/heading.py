@@ -1,13 +1,7 @@
-"""Heading helpers for hopcopter.
-
-The landing attitude at any heading, the heading that faces a hop's target, and the yaw rate
-command toward it. Pure Python, unit-tested in test/test_heading.py.
-
-The robot hops on its leg along the body z axis, so its heading does not enter the hop: the
-takeoff solve, the touchdown march and the planner all work with world-frame vectors. The heading
-only matters where a world-frame landing axis becomes the firmware's roll and pitch, which are
-Euler angles under the heading.
-"""
+"""Heading helpers for hopcopter (test/test_heading.py): the landing attitude at any heading, the
+heading that faces a hop's target, and the yaw rate toward it. The hop itself works with
+world-frame vectors; the heading only matters where a landing axis becomes the firmware's roll and
+pitch, which are Euler angles under the heading."""
 import math
 
 
@@ -15,7 +9,7 @@ def tilt_rp(z_land, yaw):
     """Roll and pitch [deg] that point the body z axis along z_land at heading yaw [rad].
 
     z_land is a world-frame unit vector: z_land = Rz(yaw) Ry(pitch) Rx(roll) e_z (ZYX Euler angles,
-    the convention of LinearJumpingController.inverse_jumping_model and of hopcopter's commands).
+    as hopcopter commands them).
     """
     c, s = math.cos(yaw), math.sin(yaw)
     x = c * z_land[0] + s * z_land[1]           # z_land in the heading frame: Rz(-yaw) z_land

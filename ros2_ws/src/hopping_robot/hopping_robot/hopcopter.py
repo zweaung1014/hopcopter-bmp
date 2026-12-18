@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 import time
 import math
 import numpy as np
@@ -44,7 +43,6 @@ import cflib
 from cflib.crazyflie import Crazyflie
 from cflib.utils import uri_helper
 
-# the libraries for hopping
 from hopping_robot.JumpLib.jumping_tools import JumpingStateTrackerOnboard
 from hopping_robot.JumpLib.jumping_model import LandingStateEstimator
 from hopping_robot.JumpLib.jumping_model import LinearJumpingController
@@ -57,7 +55,7 @@ from hopping_robot.JumpLib.touchdown import march_touchdown
 from hopping_robot.JumpLib.heading import face_heading, heading_of, tilt_rp, wrap_pi, yaw_rate_cmd
 from hopping_robot.JumpLib.operator_gate import OperatorGate, parse_firmware_params
 
-uri = uri_helper.uri_from_env(default='udp://0.0.0.0:19850') # radio://0/80/2M/E7E7E7E7E7
+uri = uri_helper.uri_from_env(default='udp://0.0.0.0:19850')
 
 class Differentiator:
     def __init__(self, diff_steps):
@@ -67,7 +65,6 @@ class Differentiator:
 
     def step(self, data_now, abstime):
         dt = abstime - self.t_queue[0]
-        #dt = 0.1
         if dt == 0:
             self.t_queue.append(abstime)
         else:
@@ -109,58 +106,47 @@ class trajectory(object):
         return desired_x, desired_y
 
 class hopcopter(Node):
-    """Example that connects to a Crazyflie and ramps the motors up/down and
-    the disconnects"""
+    """Hop controller: follows the planner's path one waypoint per hop (RPYT_commands, 100 Hz)."""
 
     def __init__(self, link_uri):
-        # Initiate ROS2 node
         super().__init__('hopcopter')
 
         print('Connecting to %s' % link_uri)
 
-        # The robot it runs on (docs/hardware_plan.md, "hopcopter on hardware"). The defaults are
-        # the sim's; config/hopcopter_hw.yaml holds the real robot's
-        # (ros2 run hopping_robot hopcopter --ros-args --params-file <it>).
+        # Defaults are the sim's; config/hopcopter_hw.yaml holds the robot's (docs/hardware_plan.md)
         param = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
-        # A line printed every tick (the sim's debugging); off on the robot
+        # Debug prints: 'At RPYT_commands' and 3 PID warnings per tick, 'At robot_pose()' per pose
         self.debug_prints = param('debug_prints', True)
         standard_pid.VERBOSE = self.debug_prints
         # Run logs go under data_dir: $HOPCOPTER_DATA_DIR, else ~/hopcopter-bmp/data
         self.data_dir = param('data_dir', os.environ.get(
             'HOPCOPTER_DATA_DIR', os.path.expanduser('~/hopcopter-bmp/data')))
 
-        # Define important variables
         self.first_loop = True
         self.flight_enable = False
         self.controller_start_flag = True
-        self.G = 9.6
-        # Effective gravity in an unpowered fall at idle thrust (stage 0 measured 9.55 level,
-        # 9.0-9.3 steered); predicts the fall time and the landing speed at each apex
+        self.G = 9.6  # the unit of self.az (and of state.acc_z_up_limit), not g
+        # Effective g of an idle-thrust fall (stage 0: 9.55 level, 9.0-9.3 steered)
         self.G_flight_time_mocap = param('g_fall', 9.55)
-        # CoM height at touchdown with the leg fully extended (stage 0 measured 0.367). It used
-        # to be the filtered z at the first touchdown, 0.420, which made LSE predict landings short
+        # CoM height at touchdown, leg fully extended [m] (stage 0 measured 0.367)
         self.leg_length = param('leg_length', 0.366)
         self.jumping_counter = 0
         self.jumping_height_record = 0.5  # CoM vertical movement distance
-        # PWM of the powered climb (D1): 0.81 g, below hover (34265), so a push ends by the apex on
-        # its own. It was 21000 (0.48 g), too weak to reach the planned apexes.
+        # Push PWM (D1): 0.81 g, below hover (34265), so a push ends by the apex on its own
         self.powered_climbing_thrust = int(param('thrust.push', 30000))
-        # The thrust of the unpowered phases (the fall, the stance, the coast after the push) and
-        # motors off. The real robot's bidirectional ESCs have their zero at 32750: the reference
-        # flew idle 33750, push 44750, off 0.
+        # Unpowered thrust (fall, stance, coast) and motors off. The robot's bidirectional ESCs are
+        # zero at 32750 (idle 33750, push 44750, off 0).
         self.thrust_idle = int(param('thrust.idle', 1000))
         self.thrust_off = int(param('thrust.off', 0))
-        # The zero-thrust tick at each apex that resets the firmware's attitude PIDs (below); off
-        # on the robot until a hop shows what it does there (docs/hardware_plan.md, D9)
+        # One zero-thrust tick at each apex resets the firmware's attitude PIDs; off on the robot (D9)
         self.apex_reset = param('thrust.apex_reset', True)
         self.ready_to_drop = True
 
-        # Per-hop energy tracking (configurable)
+        # Per-hop energy log
         self.apex_deduction = 0.34128  # subtracted from raw apex z to get hop height
         self.hop_mass = param('mass', 0.3609)  # kg: the push's thrust, and PE/KE bookkeeping
         self.hop_g = 9.8               # m/s^2, for PE/KE bookkeeping
-        # Each climb's propeller work comes from the motor PWMs through Gazebo's motor model
-        # ('gazebo'); the real motors have no model here ('none': logged as nan)
+        # Propeller work from the motor PWMs via Gazebo's motor model ('gazebo'); 'none' logs nan
         self.motor_model = param('energy.motor_model', 'gazebo')
         self.hop_number = 0
         self._arc_max_z = None            # running max base z since last touchdown (apex it fell from)
@@ -171,65 +157,57 @@ class hopcopter(Node):
         self._apex_target_set = None        # target apex set at the latest apex (the next push aims at it)
         self._arc_target_apex = None        # target apex that sized the arc now in flight
 
-        # Warm-up: hop level in place for this many touchdowns after Play (counted by
-        # hop_number) before steering toward the goal, so the first steered hop falls
+        # Hop in place for this many touchdowns before steering, so the first steered hop falls
         # from a steady apex
         self.warmup_touchdowns = 2
         self.steering_enabled = False
 
-        # Topics. The sim: Gazebo's odometry and IMU (cf_0), the commands to crazyflie_server
-        # (cf_1). The robot: hopcopter_state's /hopcopter/odom and /hopcopter/imu, with the same
-        # conventions (the pose in the world; the twist, and the IMU in m/s^2, in base_link axes).
+        # Sim: Gazebo's odometry and IMU (cf_0); robot: hopcopter_state's /hopcopter/*, same
+        # conventions (pose in the world; twist and IMU [m/s^2] in base_link axes)
         self.cmd_topic = param('topics.cmd', '/cf_1/cmd_vel_legacy')
         odom_topic = param('topics.odom', '/cf_0/odom')
         imu_topic = param('topics.imu', '/cf_0/imu')
-        # The control loop waits for the firmware's /cf_1/pose (the sim). Off on the robot, which
-        # does not log it over the radio: the CSV's cf_* columns stay empty.
+        # Wait for the firmware's /cf_1/pose before controlling (the sim); the robot does not wait
         self.wait_for_cf_pose = param('wait_for_cf_pose', True)
-        # The velocity the push cutoff and the jumping state run on: 'diff' differentiates the
-        # odometry's pose on its stamps (the sim: Gazebo's pose is exact); 'odom' is the
-        # odometry's twist (the robot: hopcopter_state's windowed or fused velocity)
+        # Vertical speed. 'diff' (sim): the push cutoff uses the pose differentiated on the odom
+        # stamps, JSTO the pose differentiated over two ticks of wall time (Diff_Z). 'odom' (robot):
+        # both use the odometry's twist rotated to the world (hopcopter_state's velocity).
         self.velocity_source = param('velocity_source', 'diff')
         if self.velocity_source not in ('diff', 'odom'):
             raise ValueError("velocity_source must be 'diff' or 'odom'")
 
-        # Initiate ROS2 publisher
         self.rpyt = self.create_publisher(Twist, self.cmd_topic, 50)
 
-        # Initiate ROS2 subscribers
-        ## This is used to obtain pose from the firmware. Calculated by integrating acceleration twice.
+        # The firmware's state estimate (in SITL its Kalman filter is fed Gazebo's pose)
         self.pose = self.create_subscription(PoseStamped, '/cf_1/pose', self.robot_pose, 50)
         self.current_pos = self.current_ori = None
         self.cf_pose_stamp = 0.0  # header stamp of the latest /cf_1/pose (published at 10 Hz)
 
-        ## This is used to obtain acceleration data from the firmware. Not accurate enough.
+        # Nothing publishes /cf_1/imu; its callback is motorPower
         self.imu = self.create_subscription(LogDataGeneric, '/cf_1/imu', self.motorPower, 50)
         self.motor_m1, self.motor_m2, self.motor_m3, self.motor_m4 = 0.0, 0.0, 0.0, 0.0
         self.motor_fw_ms = 0  # firmware tick [ms] of the latest motor PWM log packet
 
-        ## Motor PWM feedback (motor.m1..m4), logged by crazyswarm2 as 'motorpower'.
+        # Motor PWMs (motor.m1..m4), logged by crazyswarm2 as 'motorpower'
         self.motorpower = self.create_subscription(LogDataGeneric, '/cf_1/motorpower', self.motorPower, 50)
 
-        # This is used to obtain acceleration from Gazebo ground truth (the robot: the Mid-360's IMU)
+        # Acceleration: Gazebo's IMU (the robot: the Mid-360's)
         self.gz_imu = self.create_subscription(Imu, imu_topic, self.gz_imu_acceleration, 50)
         self.ax = self.ay = self.az = 0.0
         self.imu_az = 0.0      # raw z specific force [m/s^2] (self.az is the same divided by G)
         self.imu_stamp = 0.0   # sim time [s]
 
-        # This is used to obtain velocity and position/orientation from Gazebo ground truth (the
-        # robot: hopcopter_state)
+        # Pose and twist: Gazebo's odometry (the robot: hopcopter_state)
         self.gz_odom = self.create_subscription(Odometry, odom_topic, self.gz_odom_velocity, 50)
         self.vel_x, self.vel_y, self.vel_z = 0.0, 0.0, 0.0
         self.pos_x, self.pos_y, self.pos_z = 0.0, 0.0, 0.0
         self.ori_x, self.ori_y, self.ori_z, self.ori_w = 0.0, 0.0, 0.0, 0.0
-        # World-frame velocity from differentiating consecutive odom poses on their
-        # stamps, logged next to the odom twist to calibrate the twist's frame and lag
+        # World-frame velocity differentiated from consecutive odom poses on their stamps
         self.odom_stamp = 0.0  # sim time [s]
         self.dvel_x, self.dvel_y, self.dvel_z = 0.0, 0.0, 0.0
         self._odom_prev = None  # (stamp, x, y, z) of the previous odom message
 
-        # Trajectory following: the tracker picks each hop's waypoint at the steering apex,
-        # from where that flight will land (one decision per real touchdown)
+        # The tracker picks each hop's waypoint at the steering apex (one decision per touchdown)
         self.tracker = WaypointTracker(reach=0.8, max_retries=2)
         self.path_id = None                 # header stamp [s] of the accepted id=400 marker
         self._delete_time = None            # wall time of a DELETE not yet followed by an ADD
@@ -241,29 +219,23 @@ class hopcopter(Node):
         # Braking tilt guard (D4): never command a landing tilt above this
         self.landing_tilt_max = math.radians(20.0)
 
-        # Each hop's takeoff is re-solved at the apex before its landing, from the predicted touchdown
-        # and arrival (stage 4). The model's constants are the ones stages 0-4 measured; see
-        # JumpLib/takeoff_solver.py. HopPlan, the planner's own takeoff and landing for each hop, is
-        # what the commanded ones are logged against.
-        # On the robot they are parameters (model.*), measured again in stages H3-H4.
+        # The takeoff model (stage 4, JumpLib/takeoff_solver.py). The model.* defaults come from
+        # HopModel's signature; the robot's are re-measured in H3-H4.
         model_defaults = inspect.signature(HopModel).parameters
         self.hop_model = HopModel(leg=self.leg_length, g_up=self.G_flight_time_mocap,
                                   g_down=self.G_flight_time_mocap,
                                   **{k: param('model.' + k, model_defaults[k].default)
                                      for k in ('eta', 'eta_turn', 'k1', 'k2', 'k2_vertical',
                                                'g_down_tilt', 'push_accel', 'kick_accel')})
-        # Zero thrust for one tick at each apex: the firmware resets its attitude PIDs at zero
-        # thrust, and the integrators wind up while the idle motors cannot level the body after a
-        # short push. Wound up, they overshot the landing attitude by ~1-1.5 deg on continuing hops.
+        # Zero thrust for one tick at each apex resets the firmware's attitude PIDs, whose
+        # integrators wind up while the idle motors cannot level the body (CHANGELOG)
         self._reset_attitude_pid = False
         self.hop_plan = None          # latest HopPlan
         self.path_plan = None         # the HopPlan of the current path (same stamp as its marker)
-        # Clearance re-check: the planner's test (the arc bottom_clearance above terrain whose edges
-        # steeper than 60 deg are dilated sideways by robot_radius + side_clearance) for each hop
-        # from where the robot actually lands. A hop that fails it flies at the least apex that
-        # passes, plus apex_clear_margin (planned hops over a wall sit exactly on that apex),
-        # unless that is more than apex_raise_max higher. All three must match the planner's
-        # robot_params().
+        # Clearance re-check of each hop from where the robot actually lands: the planner's test
+        # (the arc bottom_clearance above terrain whose steep edges are dilated by robot_radius +
+        # side_clearance). A failing hop flies at the least passing apex + apex_clear_margin,
+        # unless that is over apex_raise_max higher. These must match the planner's robot_params().
         self.bottom_clearance = 0.2   # the planner's bottom_clearance
         self.side_clearance = 0.03    # the planner's side_clearance
         self.robot_radius = 0.15      # the body to the propeller tips
@@ -274,49 +246,33 @@ class hopcopter(Node):
         # Terrain constrains an arc only where it is this far above both ends: the planner's
         # clearance.active_tolerance (robot_params()); a LiDAR map's flat ground is a few mm rough
         self.clearance_active_tol = 0.05
-        # ... and from a takeoff inside the inflation (beside an obstacle), the first metres read
-        # the terrain itself: the planner's clearance.start_exempt (robot_radius + side_clearance
-        # + half a cell's diagonal), so a robot that landed next to a pole can hop away
+        # The arc's first clearance_start_exempt m read the undilated terrain (the planner's
+        # clearance.start_exempt), so a robot that landed beside a pole can hop away
         self.clearance_start_exempt = 0.15 + 0.03 + 0.1 * math.sqrt(2.0) / 2.0
         self.apex_raise_max = 0.5
         # A hop the leg cannot fly (leg angle under 40 deg) hops in place first, at most this high
         self.pump_apex_max = 1.5
 
-        # Initialize desired positions as None until the first tick
         self.desired_x = None
         self.desired_y = None
-        # desired_z is the hop apex height above the takeoff ground, taken from
-        # the planner's waypoint z (target_apex); desired_rel_z is the default
-        # used before a path arrives, during warm-up, and when hopping in place.
-        # desired_rel_z is a ROS parameter so an in-place apex sweep can change it
-        # at runtime: ros2 param set /hopcopter desired_rel_z 1.0
+        # desired_z: the push target (target apex + takeoff ground). desired_rel_z: the apex above
+        # the ground before a path, in warm-up and in place; settable at runtime.
         self.desired_rel_z = self.declare_parameter('desired_rel_z', 0.8).value
         self.desired_z = self.desired_rel_z
-        # Heading. With face_waypoint the robot turns to face each hop's target: the steering apex
-        # that decides a hop sets the heading toward it (hops shorter than face_min_dist keep the
-        # current one). Without it, it holds desired_yaw_deg (world frame; switching face_waypoint
-        # off returns to it). All settable at runtime:
-        #   ros2 param set /hopcopter face_waypoint false
-        #   ros2 param set /hopcopter desired_yaw_deg 90.0
+        # face_waypoint: face each hop's target (hops under face_min_dist keep the heading);
+        # otherwise hold desired_yaw_deg (world frame). Both settable at runtime.
         self.face_waypoint = self.declare_parameter('face_waypoint', True).value
         self.face_min_dist = 0.5
         self.desired_yaw = wrap_pi(math.radians(
             self.declare_parameter('desired_yaw_deg', 0.0).value))
-        # The yaw rate command: yaw_kp [deg/s per rad of heading error], capped at yaw_rate_max
-        # [deg/s]. The firmware integrates it into its yaw setpoint (the legacy commander's yaw
-        # is a rate).
+        # Yaw rate command: yaw_kp [deg/s per rad of heading error], capped at yaw_rate_max [deg/s]
+        # (the legacy commander's yaw is a rate)
         self.yaw_kp = self.declare_parameter('yaw_kp', 90.0).value
         self.yaw_rate_max = self.declare_parameter('yaw_rate_max', 60.0).value
-        # When yaw may be commanded (otherwise the rate command is 0 and the firmware holds its
-        # heading): 'push' (default: only while the push is on), 'climb' (from liftoff to the apex,
-        # the coast's cap falling to 0 at the apex) or 'always'. Gated, a fall that lands level (a
-        # hop in place) may still turn. At idle thrust a motor commanded below PWM 1000 stops
-        # (CrazySim's PWM2OMEGA), so any yaw torque there comes from switching a diagonal pair off,
-        # which takes the roll/pitch authority a tilted landing needs: with 'always', turning
-        # 156 deg landed that hop 0.8 m long (0.03 m with 'push'). The push has the thrust to turn;
-        # the level coast after it settles the turn, so a tilted fall does not start with a spin to
-        # stop. ('climb' turns faster but reached apexes still spinning at ~45 deg/s, and stopping
-        # that in a tilted fall tipped the robot over on the stairs.)
+        # When yaw may turn (otherwise the rate is 0 and the firmware holds its heading): 'push'
+        # (only while pushing), 'climb' (liftoff to apex, the cap falling to 0) or 'always'; a fall
+        # that lands level may still turn. At idle a motor below PWM 1000 stops, so yawing then
+        # steals the roll/pitch a tilted landing needs (docs/yawfix_report.md).
         self.yaw_gate = self.declare_parameter('yaw_gate', 'push').value
         self.yaw_level_tilt = math.radians(3.0)
         # 'climb': the yaw deceleration [deg/s^2] the coast's cap assumes (idle thrust)
@@ -325,23 +281,18 @@ class hopcopter(Node):
             err = self._yaw_param_error(name, self.get_parameter(name).value)
             if err:
                 raise ValueError(err)
-        # The landing axis (world frame) commanded at the latest apex. It is turned into roll and
-        # pitch every tick, at the current heading: the firmware's roll and pitch are relative to
-        # the heading, so angles fixed at the apex would swing the landing tilt around with a turn.
+        # The landing axis (world frame) commanded at the latest apex, turned into roll/pitch every
+        # tick at the current heading (the firmware's roll and pitch are relative to the heading)
         self._z_land_cmd = np.array([0.0, 0.0, 1.0])
         self.add_on_set_parameters_callback(self._on_set_parameters)
 
-        # Ground elevation lookup from /elevation_map (_ground_elevation_at): the touchdown march,
-        # the push target's takeoff ground and the clearance re-check use it. current_ground_z is
-        # the last foot contact's ground: where the map has no ground to offer, the robot is most
-        # likely still at the height it last stood on.
+        # The cached /elevation_map. current_ground_z: the last foot contact's ground, used where
+        # the map has none.
         self.current_ground_z = 0.0
         self._emap_data = None       # flat float array of the "elevation" layer
-        # A LiDAR map (hopcopter_perception) has an upper_bound layer: its NaN cells are unseen,
-        # not infinitely tall. Unseen cells with a bound are terrain at the bound for the
-        # clearance re-check (as for the planner); for the touchdown march they have no ground
-        # (the planner never lands there), and for a takeoff ground they fall back to the last
-        # foot contact. Without the layer (the hand-made maps) NaN stays an obstacle.
+        # A LiDAR map has an upper_bound layer and its NaN cells are unseen: terrain at the bound for
+        # the clearance re-check, no ground for the touchdown march, the last contact's height as a
+        # takeoff ground. On a hand-made map NaN is an obstacle.
         self._emap_lidar = False
         self._emap_bound = None      # flat float array of the "upper_bound" layer
         self._emap_cb_ms = []        # elevation_map_callback's run times, logged every 20 maps
@@ -359,8 +310,7 @@ class hopcopter(Node):
         self._emap_grid = None          # the same grid undilated (the clearance start exemption)
         self._emap_origin = (0.0, 0.0)  # lower corner of cell (0, 0)
 
-        # Subscribe to trajectory from the ballistic motion planner
-        # (Marker id=400 contract)
+        # The planner's path (Marker id=400)
         self.ballistic_trajectory_sub = self.create_subscription(
             Marker,
             '/ballistic_trajectory',
@@ -375,8 +325,7 @@ class hopcopter(Node):
             10
         )
 
-        # Subscribe to the 2.5D elevation map (transient_local to catch the
-        # latched map published before this node starts)
+        # transient_local: the map may be published before this node starts
         emap_qos = QoSProfile(
             depth=1,
             history=QoSHistoryPolicy.KEEP_LAST,
@@ -395,38 +344,30 @@ class hopcopter(Node):
         self.foot_contact_pub = self.create_publisher(PointStamped, '/hopcopter/foot_contact', 10)
         self.decision_pub = self.create_publisher(ApexDecision, '/hopcopter/apex_decision', 10)
 
-        # Create a timer for publisher
-        self.timer = self.create_timer(0.01, self.RPYT_commands) # 0.01 is 100 Hz, 0.002 is 500 Hz
+        self.timer = self.create_timer(0.01, self.RPYT_commands)  # 100 Hz
 
-        # Initialize the IIR2Filter object
         self.sample_time = 0.01  # loop sample time
         self.sample_rate = 1 / self.sample_time
         self.Filter_x = IIR2Filter.IIR2Filter(4, [10], 'lowpass', design='cheby2', rs=5, fs=self.sample_rate)
         self.Filter_y = IIR2Filter.IIR2Filter(4, [10], 'lowpass', design='cheby2', rs=5, fs=self.sample_rate)
         self.Filter_z = IIR2Filter.IIR2Filter(4, [10], 'lowpass', design='cheby2', rs=5, fs=self.sample_rate)
-        
-        # Initialize the Differentiator object for xyz_error_dot
+
         self.Diff_X = Differentiator(diff_steps=2)
         self.Diff_Y = Differentiator(diff_steps=2)
         self.Diff_Z = Differentiator(diff_steps=2)
-        
-        # Initialize the Differentiator object for velocity
+
         self.Diff_X_vel = Differentiator(diff_steps=20)
         self.Diff_Y_vel = Differentiator(diff_steps=20)
         self.Diff_Z_vel = Differentiator(diff_steps=20)
 
-        # Initialize the important objects for hopping
-        # JSTO's push timer is unused (self.push times the push); 0 so it can never add one
+        # JSTO's timers are unused: self.push times the push
         self.JSTO = JumpingStateTrackerOnboard(acc_z_up_limit=param('state.acc_z_up_limit', 2.0),
                             z_dot_limit=param('state.z_dot_limit', 0.2), controller_engage_time_auto=True,
-                            controller_engage_time=0.16, powered_climbing_end_timer=0.0, powered_failing_begin_timer=0.15) # was powered_climbing_end_timer=0.12
+                            controller_engage_time=0.16, powered_climbing_end_timer=0.0, powered_failing_begin_timer=0.15)
         self.LSE = LandingStateEstimator()
-        # Powered climb: one push per real stance, cut off as soon as the coast will reach the target
-        # apex (stage 2). Apex heights are above the liftoff CoM height, leg_length over flat ground.
-        # t_lead: thrust still arriving after the cut (21 ms measured), plus half a tick; t_max caps one push.
-        # push.accel: the push's specific thrust [m/s^2], measured on the robot; 0 takes it from
-        # Gazebo's motor model at thrust.push (the sim). push.stance_*: what the IMU reads through
-        # a real stance, which arms the push.
+        # One push per real stance, cut once the coast will reach the target apex (stage 2). t_lead:
+        # thrust still arriving after the cut (21 ms measured) + half a tick. push.accel [m/s^2]: 0
+        # takes it from Gazebo's motor model. push.stance_*: what the IMU reads in a stance.
         accel = param('push.accel', 0.0)
         self.push = PushController(accel if accel > 0.0 else push_accel(self.powered_climbing_thrust, self.hop_mass),
                                    z_lo=self.leg_length, g_coast=self.G_flight_time_mocap,
@@ -441,7 +382,6 @@ class hopcopter(Node):
 
         self.t0 = self.get_clock().now()
 
-        # === Landing-point CSV logger ===
         csv_dir = os.path.join(self.data_dir, 'data_hopcopter')
         os.makedirs(csv_dir, exist_ok=True)
         csv_filename = os.path.join(
@@ -459,7 +399,6 @@ class hopcopter(Node):
         ])
         self.get_logger().info(f'Landing-point CSV: {csv_filename}')
 
-        # === Per-hop energy-tracking CSV logger ===
         hop_dir = os.path.join(self.data_dir, 'data_ballistic_planner', 'hop_tracking')
         os.makedirs(hop_dir, exist_ok=True)
         hop_csv_filename = os.path.join(
@@ -479,7 +418,6 @@ class hopcopter(Node):
         ])
         self.get_logger().info(f'Hop-tracking CSV: {hop_csv_filename}')
 
-        # === Per-tick commanded-vs-actual attitude CSV logger ===
         att_dir = os.path.join(self.data_dir, 'data_ballistic_planner', 'position_attitude_tracking')
         os.makedirs(att_dir, exist_ok=True)
         att_csv_filename = os.path.join(
@@ -503,14 +441,13 @@ class hopcopter(Node):
             # the firmware's own estimate (/cf_1/pose), same angle conventions as act_*
             'cf_pose_stamp', 'cf_x', 'cf_y', 'cf_z',
             'cf_roll_deg', 'cf_pitch_deg', 'cf_yaw_deg',
-            # the yaw rate sent [deg/s, counterclockwise positive]; 0 where yaw_gate holds the
-            # heading
+            # the yaw rate sent [deg/s, CCW positive]; 0 where yaw_gate holds the heading
             'yaw_rate_cmd',
         ])
         self._att_rows = 0
         self.get_logger().info(f'Attitude-tracking CSV: {att_csv_filename}')
 
-        # === Per-apex decision CSV logger (one row per 3 -> 1 transition) ===
+        # One row per apex (3 -> 1)
         dec_csv_filename = os.path.join(
             hop_dir,
             f"apex_decisions_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.csv"
@@ -539,9 +476,8 @@ class hopcopter(Node):
             # per-tick commands follow the heading), and the tilt the unguarded takeoff needed
             'cmd_roll_deg', 'cmd_pitch_deg', 'cmd_tilt_deg', 'tilt_needed_deg', 'tilt_capped',
             'theta_v_deg', 'cmd_axis_x', 'cmd_axis_y', 'cmd_axis_z',
-            # what the model expects of the commanded hop: push, climb and fall times, the push's
-            # horizontal kick [m, m/s], the stance's CoM shift [m], the liftoff tilt, and the next
-            # foot touchdown
+            # the model's prediction of the commanded hop: push/climb/fall times, the push's kick
+            # [m, m/s], the stance's CoM shift [m], the liftoff tilt, the next foot touchdown
             'pred_t_push', 'pred_t_up', 'pred_t_down', 'pred_kick', 'pred_kick_v', 'pred_lift_dx',
             'pred_lift_tilt_deg', 'pred_next_x', 'pred_next_y',
             # the plan for this landing (where this flight was aimed; HopPlan's arrival and landing
@@ -562,13 +498,9 @@ class hopcopter(Node):
 
         self._init_operator(param)
 
-    # ------------------------------------------------------------------
-    #  The real robot's operator interface (start.mode 'button')
-    # ------------------------------------------------------------------
     def _init_operator(self, param):
-        """Start and the emergency stop from the gamepad and two services, the watchdogs, the
-        firmware parameters set at Start and at a stop, and the attitude correction sent to the
-        firmware (JumpLib/operator_gate.py). The sim's start.mode 'auto' leaves all of it off."""
+        """The robot's Start, emergency stop, watchdogs, firmware parameters and ext pose
+        (JumpLib/operator_gate.py); all off in the sim's start.mode 'auto'."""
         self.gate = OperatorGate(
             mode=param('start.mode', 'auto'),
             start_button=param('joy.start_button', 1), stop_button=param('joy.stop_button', 0),
@@ -778,19 +710,10 @@ class hopcopter(Node):
         """The body's tilt [rad] from the state's orientation."""
         return math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (self.ori_x ** 2 + self.ori_y ** 2))))
 
-    # ------------------------------------------------------------------
-    #  Compute foot contact position in world frame
-    # ------------------------------------------------------------------
     def _compute_foot_position(self, pos_x, pos_y, pos_z,
                                ori_x, ori_y, ori_z, ori_w,
                                leg_length):
-        """
-        Transform the body-frame leg vector (0, 0, -leg_length) into world
-        frame using the current orientation quaternion and add to the
-        base_link position.
-
-        Returns (foot_x, foot_y, foot_z) in world frame.
-        """
+        """The foot (world): the base plus the leg along the body's -z."""
         R = Rotation.from_quat([ori_x, ori_y, ori_z, ori_w])
         leg_body = np.array([0.0, 0.0, -leg_length])
         leg_world = R.apply(leg_body)
@@ -800,9 +723,8 @@ class hopcopter(Node):
         return foot_x, foot_y, foot_z
 
     def _total_prop_force(self):
-        """Total upward propeller force [N] from the four motor PWMs, using the
-        Gazebo MulticopterMotorModel: omega=0.04076521*pwm+380.8359, F=k*omega^2. nan without
-        the model (energy.motor_model 'none': the robot)."""
+        """Total propeller force [N] from the motor PWMs via Gazebo's motor model
+        (omega = 0.04076521 pwm + 380.8359, F = k omega^2); nan without it (the robot)."""
         if self.motor_model != 'gazebo':
             return math.nan
         k = 28e-8
@@ -814,32 +736,21 @@ class hopcopter(Node):
         return total
 
     def gz_odom_velocity(self, msg: Odometry) -> None:
-        """
-        Ground-truth pose & velocity from Gazebo (bridged /cf_0/odom).
-        Linear velocities are in m/s. Frame semantics:
-        - msg.header.frame_id  : reference frame (often 'world' or 'odom')
-        - msg.child_frame_id   : moving body frame (e.g., 'cf_0/base_link')
-        - twist.twist.linear.* : velocity of child w.r.t. header frame, expressed in child_frame_id
-            (measured 2026-10-29 with calibrate_hops.py: body frame, ~10 ms window).
-        """
-        # Extract position data
+        """Odometry: the pose in the world; the twist in body (child) axes (stage 0)."""
         self.pos_x = msg.pose.pose.position.x
         self.pos_y = msg.pose.pose.position.y
         self.pos_z = msg.pose.pose.position.z
 
-        # Extract orientation data
         self.ori_x = msg.pose.pose.orientation.x
         self.ori_y = msg.pose.pose.orientation.y
         self.ori_z = msg.pose.pose.orientation.z
         self.ori_w = msg.pose.pose.orientation.w
 
-        # Extract velocity data
         self.vel_x = msg.twist.twist.linear.x
         self.vel_y = msg.twist.twist.linear.y
         self.vel_z = msg.twist.twist.linear.z
 
-        # Differentiate the pose on the message stamps (sim time); velocity_source 'odom' takes the
-        # twist instead, in the world frame
+        # dvel_*: the pose differentiated on its stamps, or ('odom') the twist in the world frame
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if self.velocity_source == 'odom':
             if self.ori_x or self.ori_y or self.ori_z or self.ori_w:
@@ -854,27 +765,15 @@ class hopcopter(Node):
         self.odom_stamp = stamp
         self.gate.note_state(time.monotonic())
 
-        # FOR DEBUGGING: track jumping state if conditions
         self.condition_log = []
 
-        # # Optionally keep angular velocities too
-        # self.wx = msg.twist.twist.angular.x
-        # self.wy = msg.twist.twist.angular.y
-        # self.wz = msg.twist.twist.angular.z
-
     def gz_imu_acceleration(self, msg: Imu) -> None:
-        """
-        Extract linear acceleration (m/s²) from sensor_msgs/msg/Imu.
-        """
+        """The IMU's specific force [m/s^2]."""
         acc = msg.linear_acceleration
-
-        # Convert acceleration from SI unit to G
         self.ax = acc.x/self.G
         self.ay = acc.y/self.G
         self.az = acc.z/self.G
         self.imu_az = acc.z
-
-        # timestamp in seconds (float), sim time
         self.imu_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         # Every 1 kHz sample, so the push controller can tell a real stance from a blip
         self.push.imu(acc.z, self.imu_stamp)
@@ -936,12 +835,9 @@ class hopcopter(Node):
             self._emap_cb_ms = []
 
     def _ground_elevation_at(self, x, y, unseen=None):
-        """Nearest-cell ground elevation at world (x, y) from the 2.5D map.
-
-        Returns the last foot contact's ground when there is no map, the query falls
-        outside it, or the cell is an obstacle (NaN on the wire). On a LiDAR map a NaN cell is
-        unseen, and `unseen`, if given, is returned for it instead (the touchdown march passes
-        the floor, so a fall over unseen ground goes on through it)."""
+        """Nearest-cell ground elevation at world (x, y); the last foot contact's ground with no
+        map, off it, or on an obstacle (NaN). On a LiDAR map a NaN cell is unseen and returns
+        `unseen` if given (the touchdown march passes the floor, to fall on through it)."""
         if self._emap_data is None or self._emap_res <= 0.0:
             return self.current_ground_z
         res = self._emap_res
@@ -966,20 +862,16 @@ class hopcopter(Node):
     def trajectory_callback(self, msg: Marker) -> None:
         """Handle incoming trajectory messages from /ballistic_trajectory"""
         try:
-            # Only accept trajectories labeled with id==400
             if msg.action == 0:
-                # Ignore any ADD that is not id==400
                 if msg.id != 400:
                     self.get_logger().info(f"Ignoring ADD for id={msg.id} (only id=400 used)")
                     return
 
-                # Require more than 1 point to treat it as a trajectory
                 if len(msg.points) > 1:
-                    # Identify the path in the decision log by the marker's stamp
+                    # The path's id in the decision log: the marker's stamp
                     self.path_id = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-                    # Each point's z is the planner's target apex for the hop that lands on it.
-                    # The tracker syncs to the path at the next steering apex, from where that
-                    # flight lands, so points behind the robot need no filtering here.
+                    # Point z: the target apex of the hop landing there. The tracker syncs to the
+                    # path at the next steering apex.
                     self.tracker.set_path([(p.x, p.y, p.z) for p in msg.points])
                     self._delete_time = None
                     # Its HopPlan carries the same stamp; it usually arrives first
@@ -989,11 +881,9 @@ class hopcopter(Node):
                     self.get_logger().info(
                         "New path: " + " -> ".join(f"({p.x:.2f}, {p.y:.2f})" for p in msg.points))
                 else:
-                    # Ignore single-point goal messages on id==400 as well
                     self.get_logger().info(f"Ignoring single-point goal message (id={msg.id})")
 
-            elif msg.action == 2:  # DELETE action
-                # Only clear when id==400
+            elif msg.action == 2:  # DELETE
                 if msg.id != 400:
                     self.get_logger().info(f"Ignoring DELETE for id={msg.id} (only id=400 used)")
                     return
@@ -1016,29 +906,12 @@ class hopcopter(Node):
             self.path_plan = msg
 
     def motorPower(self, msg):
-        """
-        Store the four PWM values that arrive in the same order you
-        declared them in crazyflies.yaml:
-            - motor.m1
-            - motor.m2
-            - motor.m3
-            - motor.m4
-
-        LogDataGeneric has only three fields:
-            * header            (std_msgs/Header)
-            * timestamp (uint32)  ─ raw STM32 tick [ms]
-            * values    (float32[])
-
-        See message spec: https://docs.ros.org/.../LogDataGeneric.html :contentReference[oaicite:0]{index=0}
-        """
-        # 1. Guard‑check – you asked for 4 vars, so we expect 4 floats
+        """/cf_1/motorpower: motor.m1..m4 PWMs (crazyflies.yaml order) and the firmware tick [ms]."""
         if len(msg.values) < 4:
             self.get_logger().warn(
                 f"motorPower(): expected 4 values, got {len(msg.values)}"
             )
             return
-
-        # 2. Unpack in the declared order
         self.motor_m1, self.motor_m2, self.motor_m3, self.motor_m4 = msg.values[:4]
         self.motor_fw_ms = msg.timestamp
 
@@ -1049,14 +922,10 @@ class hopcopter(Node):
         self.current_pos = msg.pose.position
         self.current_ori = msg.pose.orientation
         self.cf_pose_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        # self.get_logger().info(
-        #     f"///LOGGING INFO FROM robot_pose()/// Position: x={self.current_pos.x}, y={self.current_pos.y}, z={self.current_pos.z} | "
-        #     f"Orientation (quaternion): x={self.current_ori.x}, y={self.current_ori.y}, z={self.current_ori.z}, w={self.current_ori.w}"
-        # )
-    
+
     def _on_set_parameters(self, params):
-        """Apply a runtime change of desired_rel_z (in-place apex sweeps). Hops in place read it
-        at every apex, so the new value applies from the next one."""
+        """Runtime changes of desired_rel_z (read at every apex), desired_yaw_deg, face_waypoint
+        and the validated yaw_kp, yaw_rate_max and yaw_gate."""
         for p in params:
             if p.name == 'desired_rel_z':
                 if p.value <= 0.0:
@@ -1097,12 +966,9 @@ class hopcopter(Node):
         return R.apply([self.vel_x, self.vel_y, self.vel_z])
 
     def _predict_touchdown(self, z, v, axis, abs_time):
-        """The current fall's touchdown, from the CoM at height z moving at world velocity v, with
-        the body z axis at touchdown `axis` (the foot lands off the CoM along it, and the fall's g'
-        depends on its tilt). The fall is marched over the cached map to where the foot first meets
-        the ground (JumpLib/touchdown.py), so a pad between the apex and a gap's floor is not
-        missed. Returns the CoM touchdown (x, y), the fall height and time, the arrival velocity
-        and the ground height there."""
+        """The current fall's touchdown (JumpLib/touchdown.py), from the CoM at height z moving at
+        world velocity v, with body z axis `axis` at touchdown. Returns the CoM touchdown (x, y),
+        the fall height and time, the arrival velocity and the takeoff ground."""
         g_fall = self.hop_model.fall_g(tilt_of(axis))
         floor = min(self._emap_floor, self.current_ground_z)
         td = march_touchdown((self.pos_x, self.pos_y, z), v, axis, self.leg_length, g_fall,
@@ -1116,10 +982,9 @@ class hopcopter(Node):
         return td.com, td.h, td.t, np.array([v[0], v[1], -(w + g_fall * td.t)]), ground
 
     def _lookahead_axis(self, j, v_land):
-        """The body z axis expected at the touchdown on waypoint j, which sets where the foot lands
-        relative to the CoM: the stance that turns the arrival v_land into the takeoff toward
-        waypoint j + 1 (straight up at the last waypoint, which stops), under the tilt guard. That
-        takeoff is estimated as a ballistic hop; its corrections move the axis by under a degree."""
+        """The body z axis expected at the touchdown on waypoint j: the stance that turns v_land
+        into a ballistic estimate of the takeoff toward j + 1 (straight up at the last waypoint),
+        under the tilt guard."""
         m = self.hop_model
         path = self.tracker.path
         if j + 1 < len(path):
@@ -1135,12 +1000,9 @@ class hopcopter(Node):
         return m.stance(v_land, d_out)[0]
 
     def _solve_hop(self, d, foot, v_in, ground_p):
-        """The next takeoff for decision d, from a foot touchdown at foot arriving at v_in.
-
-        track/retry hops go to their waypoint at its target apex, re-checked for clearance from
-        where the robot actually lands; goal/hold/idle hop in place at desired_rel_z. A hop the
-        leg cannot fly, or one whose apex cannot clear the terrain, hops in place instead (the
-        tracker then retries it, and holds after max_retries). The commanded takeoff then passes
+        """The next takeoff for decision d, from a foot touchdown at foot arriving at v_in:
+        track/retry fly to the waypoint at its target apex, re-checked for clearance; goal/hold/
+        idle hop in place at desired_rel_z; a hop the leg cannot fly or clear hops in place. Then
         the braking tilt guard. Returns a dict for the command and the log."""
         m = self.hop_model
         up = np.array([0.0, 0.0, 1.0])
@@ -1184,10 +1046,9 @@ class hopcopter(Node):
                 'raised': raised, 'solve': solve, 'ground': ground_p}
 
     def _decide_and_steer(self, z_apex, v, yaw, abs_time):
-        """At a steering apex: decide what the next hop aims at from where this flight will land,
-        solve its takeoff, and command the landing attitude that launches it. The touchdown
-        depends on the landing attitude (the foot lands off the CoM along it, and the fall's g'
-        depends on its tilt), so decide and solve twice. Returns the decision and the log."""
+        """At a steering apex: decide the next hop's target from where this flight lands, solve
+        its takeoff and command the landing attitude. The touchdown depends on that attitude, so
+        decide and solve twice. Returns the decision and the log."""
         land_before = self.tracker.land
         decided = self._touchdown_since_decision or self._decision is None
         z_land = np.array([0.0, 0.0, 1.0])
@@ -1221,9 +1082,7 @@ class hopcopter(Node):
                 f"Hop to ({d.aim_x:.2f}, {d.aim_y:.2f}): {hop['solve']}"
                 + (f", apex raised {hop['raised']:.2f} for clearance" if hop['raised'] > 0.0 else "")
                 + (f", hopping in place to {hop['apex']:.2f}" if hop['solve'] in ('pump', 'blocked') else ""))
-        # Command the landing attitude that turns the arrival into the commanded leg takeoff. It is
-        # kept as the world-frame axis and turned into roll and pitch every tick (tilt_rp, at the
-        # current heading); the angles at this apex's heading are logged.
+        # Kept as a world-frame axis; the roll/pitch at this apex's heading are logged
         self._z_land_cmd = hop['z_land']
         self.LJC.roll, self.LJC.pitch = tilt_rp(hop['z_land'], yaw)
         # Face the target of a hop that moves (not one in place, nor a small correction)
@@ -1342,10 +1201,8 @@ class hopcopter(Node):
         self.dec_csv_file.flush()
 
     def _yaw_rate_cap(self, state, push_active):
-        """The largest yaw rate [deg/s] yaw_gate lets the robot turn at in this jumping state:
-        yaw_rate_max in 'always', while the push is on, and in a fall that lands level; in the
-        coast after the push ('climb' only) a cap that falls to 0 at the apex, so a tilted fall
-        does not start with a spin to stop at idle thrust; else 0."""
+        """The largest yaw rate [deg/s] yaw_gate allows now: yaw_rate_max in 'always', while
+        pushing and in a fall that lands level; in 'climb', a cap falling to 0 at the apex; else 0."""
         if self.yaw_gate == 'always' or push_active:
             return self.yaw_rate_max
         if state == 3 and self.yaw_gate == 'climb':
@@ -1356,13 +1213,12 @@ class hopcopter(Node):
         return 0.0
 
     def _heading(self):
-        """The body's heading [rad] (Gazebo): the intrinsic ZYX yaw atan2(R10, R00), under which
-        the firmware takes its roll and pitch. (scipy's extrinsic as_euler('zyx'), used before the
-        yaw fix, drifts from it when the body tilts both ways: -3.5 deg at 14/14 deg.)"""
+        """The body's heading [rad]: the intrinsic ZYX yaw, under which the firmware takes its
+        roll and pitch."""
         return heading_of(self.ori_x, self.ori_y, self.ori_z, self.ori_w)
 
     def _cf_columns(self, robot_euler):
-        """The attitude CSV's firmware columns (/cf_1/pose); empty without it (the robot)."""
+        """The attitude CSV's firmware columns (/cf_1/pose); empty until it arrives."""
         if self.current_pos is None or robot_euler is None:
             return [''] * 7
         return [f'{self.cf_pose_stamp:.6f}',
@@ -1392,20 +1248,17 @@ class hopcopter(Node):
                 self._publish_off()
                 return
 
-        # Check if Pose information is available
         if self.wait_for_cf_pose and (self.current_pos is None or self.current_ori is None):
             self.get_logger().warn("Pose not received yet.")
             return
 
-        # Protect against a 0‑norm quaternion that appears in the very first ground‑truth message
+        # Gazebo's first odometry message has a zero quaternion
         gzgt_quat = [self.ori_x, self.ori_y, self.ori_z, self.ori_w]
         if np.allclose(gzgt_quat, 0):
             self.get_logger().warn(
                 "Received zero‑norm quaternion from Gazebo; skipping frame")
             return
-        # -------------------------------------------------------------
-        
-        # control loop freq
+
         Abs_time = (self.get_clock().now() - self.t0).nanoseconds * 1e-9
 
         # Until a path arrives, hop in place where the robot starts
@@ -1421,76 +1274,67 @@ class hopcopter(Node):
 
         self.desired_x_dot, self.desired_y_dot, self.desired_z_dot = 0, 0, 0
 
-        # Flight controller
-        kp_x, ki_x, kd_x, constant_x = 5, 0, 10, 0 # 5, 0, 15, 0
-        kp_y, ki_y, kd_y, constant_y = 5, 0, 10, 0 # 5, 0, 15, 0
-        kp_z, ki_z, kd_z, constant_z = 1000, 0, 2000, 35000 # 1000, 0, 3000, 38790
-        PID_x_flight = PidControlRaw(kp_x, ki_x, kd_x, constant_x, 0, 0) #before: 20, 0, 5, 0, 0, 0
+        # Legacy position PID: its commands are overwritten below, but it prints in debug mode, and
+        # its round() raises on a NaN height (today the only stop for a NaN state)
+        kp_x, ki_x, kd_x, constant_x = 5, 0, 10, 0
+        kp_y, ki_y, kd_y, constant_y = 5, 0, 10, 0
+        kp_z, ki_z, kd_z, constant_z = 1000, 0, 2000, 35000
+        PID_x_flight = PidControlRaw(kp_x, ki_x, kd_x, constant_x, 0, 0)
         PID_y_flight = PidControlRaw(kp_y, ki_y, kd_y, constant_y, 0, 0)
-        PID_z_flight = PidControlRaw(kp_z, ki_z, kd_z, constant_z, 0, 0) #32200 is hover thrust for 580.81 g
+        PID_z_flight = PidControlRaw(kp_z, ki_z, kd_z, constant_z, 0, 0)
         roll_flight, pitch_flight, yaw_flight = 0, 0, 0,
         pitch_bias_flight, roll_bias_flight = 0, 0
         thrust_flight = 0
 
-        ## Send goals to PID controller, update_reference(desired_x, desired_x_dot)
         PID_x_flight.update_reference(self.desired_x, self.desired_x_dot)
         PID_y_flight.update_reference(self.desired_y, self.desired_y_dot)
         PID_z_flight.update_reference(self.desired_z, self.desired_z_dot)
 
-        # Firmware data, converting quat to euler (none on the robot, without /cf_1/pose)
+        # The firmware's attitude (/cf_1/pose)
         robot_euler = None
         if self.current_ori is not None:
             quat = [self.current_ori.x, self.current_ori.y, self.current_ori.z, self.current_ori.w]
-            # Intrinsic ZYX (yaw, pitch, roll): the firmware's convention, the frame of des_roll/pitch.
-            # (Extrinsic 'zyx' was logged before the yaw fix: the same to second order at heading 0.)
-            robot_euler = Rotation.from_quat(quat).as_euler('ZYX', degrees=False) # in radians
+            # Intrinsic ZYX (yaw, pitch, roll): the firmware's convention, the frame of des_roll/pitch
+            robot_euler = Rotation.from_quat(quat).as_euler('ZYX', degrees=False)
 
-        # Gazebo ground truth data, converting quat to euler
         gzgt_quat = [self.ori_x, self.ori_y, self.ori_z, self.ori_w]
         gzgt_robot_euler = Rotation.from_quat(gzgt_quat).as_euler('ZYX', degrees=False)  # [rad]
 
-        ## Filter and differentiator
-        X_f = self.Filter_x.filter(self.pos_x) # was self.current_pos.x
+        X_f = self.Filter_x.filter(self.pos_x)
         Y_f = self.Filter_y.filter(self.pos_y)
         Z_f = self.Filter_z.filter(self.pos_z)
 
-        self.Diff_X.step(self.pos_x, time.time()) # was self.current_pos.x
+        self.Diff_X.step(self.pos_x, time.time())
         self.Diff_Y.step(self.pos_y, time.time())
         self.Diff_Z.step(self.pos_z, time.time())
 
-        # Extract velocities
-        self.Diff_X_vel.step(self.pos_x, time.time()) # was self.current_pos.x
+        self.Diff_X_vel.step(self.pos_x, time.time())
         self.Diff_Y_vel.step(self.pos_y, time.time())
         self.Diff_Z_vel.step(self.pos_z, time.time())
         vel_x = self.vel_x
         vel_y = self.vel_y
         vel_z = self.vel_z
 
-        ## Obtain the control outputs, update_error(x, x_dot, abstime), Diff_Z.data_rate stores estimated vertical speed
         u_x = PID_x_flight.update_error(X_f, self.Diff_X.data_rate, Abs_time)
         u_y = PID_y_flight.update_error(Y_f, self.Diff_Y.data_rate, Abs_time)
         u_z = PID_z_flight.update_error(Z_f, self.Diff_Z.data_rate, Abs_time)
         angle_yaw = self._heading()
 
-        ## Define the commands
         pitch_flight = (u_x * math.cos(angle_yaw) + u_y * math.sin(angle_yaw))
         roll_flight = -(u_y * math.cos(angle_yaw) - u_x * math.sin(angle_yaw))
 
         pitch_flight = self.saturation(pitch_flight, 25, -25) + pitch_bias_flight
         roll_flight = self.saturation(roll_flight, 25, -25) + roll_bias_flight
-        thrust_flight = round(self.saturation(u_z, 60000, 10000)) # CFLIB thrust scaled between 10K to 60K
+        thrust_flight = round(self.saturation(u_z, 60000, 10000))
         # The yaw rate toward the heading setpoint, negated for the legacy commander
         yaw_flight = -yaw_rate_cmd(self.desired_yaw, angle_yaw, self.yaw_kp, self.yaw_rate_max)
 
-        # jummping controller
         if not self.flight_enable and self.controller_start_flag:
-            # jumping state tracking
-            # pass acceleration in the z direction, and the vertical speed (velocity_source)
+            # The jumping state, from the IMU and the vertical speed (velocity_source)
             self.JSTO.step(self.az, self.dvel_z if self.velocity_source == 'odom' else self.Diff_Z.data_rate)
 
-            # Powered climb toward this climb's target apex. The differentiated pose is world frame
-            # and right from the first tick after liftoff (the odom twist is body frame and reads
-            # low there); the tilt only scales the thrust that still arrives after the cut.
+            # The push toward the target apex; the tilt only scales the thrust still arriving
+            # after the cut
             cos_tilt = 1.0 - 2.0 * (self.ori_x ** 2 + self.ori_y ** 2)
             self._push_on = self.push.step(self.odom_stamp, self.JSTO.jumping_state, self.pos_z,
                                            self.dvel_z, cos_tilt, self.desired_z)
@@ -1523,7 +1367,6 @@ class hopcopter(Node):
             if self.JSTO.jumping_state_old == 1 and self.JSTO.jumping_state == 2:  # landing
                 self.LSE.update_landing_location(X_f, Y_f, Abs_time)
 
-                # --- Log landing foot position to CSV ---
                 foot_x, foot_y, foot_z = self._compute_foot_position(
                     self.pos_x, self.pos_y, self.pos_z,
                     self.ori_x, self.ori_y, self.ori_z, self.ori_w,
@@ -1550,7 +1393,7 @@ class hopcopter(Node):
                 contact.point.x, contact.point.y, contact.point.z = foot_x, foot_y, foot_z
                 self.foot_contact_pub.publish(contact)
 
-                # --- Open per-hop tracking row (finalized at the next apex) ---
+                # The per-hop row, finished at the next apex
                 self.hop_number += 1
                 apex_z = self._arc_max_z if self._arc_max_z is not None else self.pos_z
                 previous_apex_h = apex_z - self.apex_deduction
@@ -1573,7 +1416,7 @@ class hopcopter(Node):
                 self._climb_energy_injection = 0.0
                 self._climb_peak_speed = 0.0
 
-            # run jumping controller after the apex
+            # The apex (3 -> 1)
             if self.JSTO.jumping_state_old == 3 and self.JSTO.jumping_state == 1:
                 if not self.steering_enabled and self.hop_number >= self.warmup_touchdowns:
                     self.steering_enabled = True
@@ -1587,8 +1430,6 @@ class hopcopter(Node):
                 climb_apex = self._arc_max_z - self.push.z_lo
                 v_world = self._world_velocity()
                 if self.steering_enabled:
-                    # Decide what the next hop aims at from where this flight lands, solve its
-                    # takeoff, and command the landing attitude that launches it
                     _, hop = self._decide_and_steer(Z_f, v_world, angle_yaw, Abs_time)
                     target_apex, ground = hop['apex'], hop['ground']
                     fall = (hop['fall_h'], hop['fall_t'], hop['v_in'])
@@ -1609,7 +1450,7 @@ class hopcopter(Node):
 
                 self._log_apex_decision(target_apex, fall, hop, climb, climb_apex)
 
-                # --- Finalize per-hop row with this arc's takeoff velocity + injection ---
+                # Finish the per-hop row: takeoff speed and energy injection
                 if self._pending_hop_row is not None:
                     takeoff_v = self._climb_peak_speed
                     takeoff_ke = 0.5 * self.hop_mass * takeoff_v ** 2
@@ -1621,7 +1462,7 @@ class hopcopter(Node):
                     self.hop_csv_file.flush()
                     self._pending_hop_row = None
 
-        # Determine state and assign the appropriate commands
+        # Commands per jumping state
         push_active = False  # powered climb commanded this tick
         if self.controller_start_flag:
             if self.flight_enable:
@@ -1661,7 +1502,7 @@ class hopcopter(Node):
             self.condition_log.append("false")
             roll_flight, pitch_flight, self.desired_yaw, thrust_flight = 0, 0, 0, self.thrust_off
 
-        # --- Log commanded vs actual attitude (yaw_flight is a rate, so log the yaw angle target) ---
+        # Commanded vs actual attitude (the yaw target angle: yaw_flight is a rate)
         self.att_csv_writer.writerow([
             f'{time.time():.6f}', self.JSTO.jumping_state, self.hop_number,
             f'{roll_flight:.4f}', f'{pitch_flight:.4f}', f'{math.degrees(self.desired_yaw):.4f}',
@@ -1681,26 +1522,25 @@ class hopcopter(Node):
         if self._att_rows % 100 == 0:
             self.att_csv_file.flush()
 
-        # Send those commands
         if self.first_loop == True:
-            # Initiate by sending 0,0,0,0 first
+            # The legacy commander keeps thrust locked until a 0-thrust setpoint (thrustLocked)
             self.msg = Twist()
             self.msg.linear.y = self.msg.linear.x = self.msg.angular.z = self.msg.linear.z = 0.0
             self.rpyt.publish(self.msg)
             self.first_loop = False
         else:
-            # Put RPYT in Twist
-            self.msg.linear.y = float(roll_flight) # was roll_flight
-            self.msg.linear.x = float(-pitch_flight) # was pitch_flight
-            self.msg.angular.z = float(yaw_flight) # was desired_yaw, Yaw_error
-            self.msg.linear.z = float(thrust_flight) # was thrust_flight
-        
-        # Publish the RPYT commands
+            # cmd_vel_legacy: linear.y roll, linear.x -pitch [deg], angular.z yaw rate, linear.z PWM
+            self.msg.linear.y = float(roll_flight)
+            self.msg.linear.x = float(-pitch_flight)
+            self.msg.angular.z = float(yaw_flight)
+            self.msg.linear.z = float(thrust_flight)
+
         self.rpyt.publish(self.msg)
 
         # Remember this tick's 3D speed for next tick's pre-impact landing velocity
         self._prev_speed = math.sqrt(self.vel_x**2 + self.vel_y**2 + self.vel_z**2)
-    
+
+
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
@@ -1721,16 +1561,12 @@ def main():
             node.shutdown_robot()
         except Exception as e:  # noqa: BLE001
             node.get_logger().error(f'shutdown_robot: {e}')
-        # Close the landing-point CSV file
         if hasattr(node, 'csv_file') and not node.csv_file.closed:
             node.csv_file.close()
-        # Close the hop-tracking CSV file
         if hasattr(node, 'hop_csv_file') and not node.hop_csv_file.closed:
             node.hop_csv_file.close()
-        # Close the attitude-tracking CSV file
         if hasattr(node, 'att_csv_file') and not node.att_csv_file.closed:
             node.att_csv_file.close()
-        # Close the apex-decision CSV file
         if hasattr(node, 'dec_csv_file') and not node.dec_csv_file.closed:
             node.dec_csv_file.close()
     node.destroy_node()
@@ -1739,6 +1575,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
-

@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """
-Graph commanded vs actual roll/pitch/yaw over time from hopcopter attitude logs.
+Plot commanded vs actual roll/pitch/yaw from a hopcopter attitude log; faint lines mark touchdowns.
 
-Usage:
-    python visualize_rpy.py                               # graphs latest file in position_attitude_tracking/
-    python visualize_rpy.py attitude_<timestamp>.csv      # a file in that directory, by name
-    python visualize_rpy.py path/to/specific.csv          # the specified file
-
-Faint vertical lines mark touchdowns (jumping_state 1 -> 2).
+Usage: python visualize_rpy.py [attitude_<timestamp>.csv | path]   # default: the newest log
 """
 
 import os
@@ -17,15 +12,9 @@ import argparse
 import pandas as pd
 import matplotlib.pyplot as plt
 
-# ──────────────────────────────────────────────────────────────────────
-# CONFIG
-# ──────────────────────────────────────────────────────────────────────
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 ATT_DIR = os.path.join(REPO_ROOT, "data", "data_ballistic_planner", "position_attitude_tracking")
 
-# ──────────────────────────────────────────────────────────────────────
-# HELPERS
-# ──────────────────────────────────────────────────────────────────────
 
 def latest_csv(directory: str) -> str:
     """Return the path to the most recently modified .csv in *directory*."""
@@ -44,10 +33,6 @@ def resolve_csv(arg: str) -> str:
         return candidate
     raise FileNotFoundError(f"{arg} not found (also looked in {ATT_DIR})")
 
-
-# ──────────────────────────────────────────────────────────────────────
-# MAIN
-# ──────────────────────────────────────────────────────────────────────
 
 def main():
     parser = argparse.ArgumentParser(description="Graph commanded vs actual roll/pitch/yaw.")

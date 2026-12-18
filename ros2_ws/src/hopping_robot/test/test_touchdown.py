@@ -56,8 +56,7 @@ def test_foot_offset_along_axis():
 
 def test_pad_over_a_gap():
     """Apex 3 of the 2026-11-05 lilypads run: over a gap, the pad at (3.5, 0.2) in the way. The
-    old guess (ground under the apex, then once more under that landing) put it at x 3.92 on the
-    floor; the robot landed at (3.33, 0.30) on the 1.9 m pad."""
+    robot landed at (3.33, 0.30) on the 1.9 m pad."""
     ground = pads((2.0, 0.9, 0.6, 1.8), (3.5, 0.2, 0.35, 1.9), (4.9, 0.4, 0.7, 2.0))
     td = march_touchdown((2.6044, 0.4499, 3.0246), (1.7783, -0.3611, 0.0), UP, LEG, G,
                          ground, 0.0)
@@ -81,7 +80,7 @@ def test_far_rim_of_a_pad(ds):
     """Apex 7 of the 2026-11-06 lilypads run: the foot reached the top of the pad at (7.8, -0.5)
     2 cm inside its far rim, between two samples 0.2 m apart (8 cm above the pad at x 8.10, over
     the gap at x 8.30). The march went on to the gap floor at x 9.0; the robot landed at CoM x
-    8.13 on the pad. Found now at either step, since it no longer depends on where samples fall."""
+    8.13 on the pad. Found at either step."""
     ground = cells(pads((6.4, -0.6, 0.4, 2.1), (7.8, -0.5, 0.4, 2.0), (9.1, -1.2, 0.4, 1.9),
                         (9.1, 0.0, 0.35, 2.0), (10.2, -0.6, 0.35, 2.1)))
     axis = np.array([-0.1093, 0.0302, 0.9936])

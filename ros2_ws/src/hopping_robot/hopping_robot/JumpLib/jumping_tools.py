@@ -1,4 +1,3 @@
-# bsn functions and classes
 import numpy as np
 import time
 import math
@@ -32,17 +31,14 @@ class JumpingStateTrackerOnboard:
         self.predicted_max_altitude_abs_time = time.time()
         self._predicted_max_altitude_time_flag = False
 
-        # modified by ding, self.aerial_time = 1.0
         self.aerial_time = 1
 
-        # modified by song, use height and dz
         self.z_dot_limit = z_dot_limit
         self.z_dot_delay = 0
         self.apex_time = time.time()
 
         self.init_flag = False
 
-        # change the controller engage time depending on the jumping period
         self.controller_engage_time_auto = controller_engage_time_auto
         self.controller_engage_ratio = controller_engage_ratio
         self.controller_engage_abs_time = controller_engage_time
@@ -65,17 +61,15 @@ class JumpingStateTrackerOnboard:
     def step(self, acc_z, z_dot):
         self.jumping_state_old = self.jumping_state
 
-        # falling to stance
-        # if self.acc_z_delay < self.acc_z_up_limit < acc_z
+        # falling to stance: acc_z crosses +-acc_z_up_limit outward
         if self.acc_z_delay < self.acc_z_up_limit < acc_z or self.acc_z_delay > - self.acc_z_up_limit > acc_z:
             self.jumping_state = 2
             self.landing_time = time.time()
             self.aerial_time = self.landing_time - self.takeoff_time
 
-            self.aerial_time = 0.6  # modified by ding
+            self.aerial_time = 0.6
 
-        # stance to climbing
-        # if acc_z < self.acc_z_up_limit < self.acc_z_delay
+        # stance to climbing: acc_z crosses back inward
         if acc_z < self.acc_z_up_limit < self.acc_z_delay or acc_z > - self.acc_z_up_limit > self.acc_z_delay:
             self.jumping_state = 3
             self.takeoff_time = time.time()
@@ -88,12 +82,9 @@ class JumpingStateTrackerOnboard:
             self.controller_engage_flag = True
 
             self.powered_climbing_end_abs_time = self.takeoff_time + self.powered_climbing_end_timer
-            self.powered_climbing_end_flag = True # This needs to be true for the powered_climbing_thrust to kick in. Turns off after a certain duration
+            self.powered_climbing_end_flag = True
 
-        # climbing to falling (predicted)
-        # if time.time() > self.predicted_max_altitude_abs_time and self._predicted_max_altitude_time_flag:
-        #     self.jumping_state = 1
-        #     self._predicted_max_altitude_time_flag = False
+        # climbing to falling: the apex, where z_dot turns negative
         if self._predicted_max_altitude_time_flag and - self.z_dot_limit ** 2 < self.z_dot_delay * z_dot <= 0 and z_dot < 0 <= self.z_dot_delay:
             self.jumping_state = 1
             self.apex_time = time.time()
@@ -102,15 +93,11 @@ class JumpingStateTrackerOnboard:
             self.powered_failing_begin_abs_time = self.apex_time + self.powered_failing_begin_timer
             self.powered_failing_begin_flag = True
 
-        # controller engage
         if time.time() > self.controller_engage_timer and self.controller_engage_flag:
             self.controller_engage_flag = False
 
         if time.time() > self.powered_climbing_end_abs_time and self.powered_climbing_end_flag:
             self.powered_climbing_end_flag = False
-
-        # if time.time() > self.powered_failing_begin_abs_time and self.powered_failing_begin_flag:
-        #     self.powered_failing_begin_flag = False
 
         self.acc_z_delay = acc_z
         self.z_dot_delay = z_dot

@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 """
-Graph RRT* (and future planner) path results on an XY plane.
+Plot the newest historical RRT* path (data/data_rrt_star/) with the newest hopcopter landing
+points (data/data_hopcopter*/) on the XY plane, +x up and +y left.
 
-Usage:
-    python graph_results.py                          # graphs latest file in data/data_rrt_star/
-    python graph_results.py path/to/specific.csv     # graphs the specified file
-
-Axes convention:
-    +x  →  vertical up
-    +y  →  horizontal left
-
-Designed to be extended: add more data sources below (Section: ADDITIONAL DATA SOURCES)
-to overlay paths from different planners on the same graph for comparison.
+Usage: python graph_results.py [--offset N]    # N: skip the N newest files
 """
 
 import sys
@@ -23,17 +15,11 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
-# ──────────────────────────────────────────────────────────────────────
-# CONFIG
-# ──────────────────────────────────────────────────────────────────────
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 RRT_STAR_DIR = os.path.join(REPO_ROOT, "data", "data_rrt_star")
 HOPCOPTER_DIR = os.path.join(REPO_ROOT, "data", "data_hopcopter")
 HOPCOPTER_NO_LOCAL_DIR = os.path.join(REPO_ROOT, "data", "data_hopcopter_no_local")
 
-# ──────────────────────────────────────────────────────────────────────
-# HELPERS
-# ──────────────────────────────────────────────────────────────────────
 
 def latest_csv(directory: str) -> str:
     """Return the path to the most recently modified .csv in *directory*."""
@@ -72,21 +58,11 @@ def load_hopcopter_xy(filepath: str) -> pd.DataFrame:
 def plot_path(ax, df: pd.DataFrame, *, label: str = "", color: str = None,
               marker: str = "o", linestyle: str = "-", linewidth: float = 1.5,
               markersize: float = 5):
-    """
-    Plot a path on the given axes.
-
-    Because the desired orientation is +x up / +y left, we map:
-        horizontal axis  ←  y   (inverted so positive y goes left)
-        vertical axis    ←  x   (positive x goes up)
-    """
+    """Plot a path with y on the horizontal axis (inverted: +y left) and x vertical."""
     ax.plot(df["y"], df["x"], marker=marker, linestyle=linestyle,
             linewidth=linewidth, markersize=markersize, label=label,
             color=color)
 
-
-# ──────────────────────────────────────────────────────────────────────
-# MAIN
-# ──────────────────────────────────────────────────────────────────────
 
 def main():
     parser = argparse.ArgumentParser(description="Graph path comparison on XY plane.")
@@ -107,11 +83,6 @@ def main():
                       color="red", marker="o")
     except FileNotFoundError:
         print("No RRT* CSV found; skipping.")
-
-    # ══════════════════════════════════════════════════════════════════
-    # SECTION: ADDITIONAL DATA SOURCES
-    # Add more paths here to overlay on the same graph for comparison.
-    # ══════════════════════════════════════════════════════════════════
 
     # --- Hopcopter landing points ---
     try:
@@ -135,21 +106,17 @@ def main():
     except FileNotFoundError:
         print("No hopcopter_no_local CSV found; skipping.")
 
-    # --- Obstacle from SDF (test_obstacle) ---
-    # Obstacle center: (x=0.5, y=-0.2), box 0.15x0.15 → half-width 0.075m
-    # Inflation radius from rrt_star.cpp: robot.radius = 0.35m
-    # On graph axes: horizontal=y, vertical=x
+    # The old test_obstacle: a 0.15 m box at (0.5, -0.2), inflated by the removed RRT*'s robot
+    # radius, 0.35 m
     obs_x, obs_y = 0.5, -0.2
-    obs_half = 0.075       # half of 0.15m box
-    inflate_r = 0.35       # robot.radius from rrt_star.cpp
+    obs_half = 0.075
+    inflate_r = 0.35
 
-    # Solid black circle for the physical obstacle
     obstacle_circle = mpatches.Circle((obs_y, obs_x), obs_half,
                                       color="black", fill=True, zorder=5,
                                       label="Obstacle")
     ax.add_patch(obstacle_circle)
 
-    # Dotted circle for the inflated exclusion zone
     inflation_circle = mpatches.Circle((obs_y, obs_x), obs_half + inflate_r,
                                        color="black", fill=False,
                                        linestyle="--", linewidth=1.5, zorder=5,

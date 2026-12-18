@@ -1,27 +1,13 @@
 """Where the current fall touches down, found by marching along it over the elevation map.
 
-At the apex the controller knows the CoM position and world velocity, and the landing attitude
-it is about to command. The fall from there is ballistic at the g' of that attitude, and the foot
-hangs one leg length below the CoM along it. The touchdown is where the foot first meets the
-ground under it.
-
-Guessing the ground first (under the apex), falling to it, and looking up the ground there misses
-every surface in between: over a gap the guess is the gap floor, the fall comes out ~2 m too
-long, and the pad the robot actually lands on is never looked at. So instead the fall is sampled
-every `ds` of horizontal travel (at most `dt_max` apart; `ds` is half a map cell, so no cell is
-stepped over), and stopped at the first sample where the foot is at or below the ground. One
-closed-form solve then gives the exact time the foot reaches that surface's height. If that time
-falls where the ground under the foot is still lower, the foot reaches the surface from the side
-(its rim), and a short bisection finds where.
-
-A foot can also reach a surface's top between two samples and pass its far rim before the next:
-at the next sample it is above the lower ground beyond, and the surface is never seen. So whenever
-the ground drops from one sample to the next, the closed form is also solved for the previous
-sample's surface, and if the foot is still over that surface when it gets down to it, that is the
-touchdown. (2026-11-06 lilypads run: the foot landed 2 cm inside the far rim of the pad at
-(7.8, -0.5), between samples 0.2 m apart, and the march went on to the gap floor 0.8 m further.)
-
-Plain Python, so it can be unit-tested without ROS."""
+From the apex the fall is ballistic at the landing attitude's g', with the foot one leg length
+below the CoM along that attitude. The fall is sampled every `ds` of horizontal travel (at most
+`dt_max` apart; `ds` is half a map cell, so no cell is stepped over) up to the first sample where
+the foot is at or below the ground. A closed form then gives the exact time the foot reaches that
+surface's height; if the ground under the foot there is still lower, the foot meets the surface
+from the side, and a short bisection finds the rim. Whenever the ground drops between samples, the
+previous sample's surface is also checked, so a foot that lands just inside a far rim between two
+samples is not missed (test_far_rim_of_a_pad). Plain Python, unit-tested."""
 
 import math
 from dataclasses import dataclass
@@ -51,7 +37,7 @@ def march_touchdown(p, v, axis, leg, g_fall, ground_at, z_floor, ds=0.05, dt_max
     axis: body z axis at touchdown (the foot is at CoM - leg * axis); g_fall: the fall's g';
     ground_at(x, y): ground height; z_floor: a height no ground is below (the march ends there).
     ds [m], dt_max [s]: sample spacing along the fall. A rising v[2] (the apex is detected a tick
-    after it) is treated as zero, as the closed form always did."""
+    after it) is treated as zero."""
     axis = np.asarray(axis, dtype=float)
     vx, vy = float(v[0]), float(v[1])
     w = max(-float(v[2]), 0.0)

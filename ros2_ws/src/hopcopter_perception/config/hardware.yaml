@@ -35,7 +35,7 @@ imu_clip_g: 0.0
 # and its roll, pitch, yaw [deg].
 vicon:
   port: 51001
-  object: ""
+  object: "hopcopter_larry"
   item_id: 0
   offset_xyz: [0.0, 0.0, 0.0]
   offset_rpy_deg: [0.0, 0.0, 0.0]

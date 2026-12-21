@@ -72,6 +72,7 @@ install(TARGETS lidar_elevation_mapper lidar_sim_adapter gz_truth_tf lio_anchor 
   hopcopter_state state_check
   DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/plot_elevation_map.py scripts/lio_report.py scripts/map_report.py
+  scripts/vicon_objects.py scripts/map_obstacles.py
   DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 

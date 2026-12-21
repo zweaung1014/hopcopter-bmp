@@ -103,7 +103,33 @@ ros2 topic hz /livox/imu      # about 200 Hz
 - Walls in `/cloud_registered` are thin, not doubled. If they are doubled, FAST-LIO lost track: move
   more slowly and relaunch.
 
-## 7. If something goes wrong
+## 7. Compare the map with Vicon
+
+With `state:=vicon`, the map is built in Vicon's frame, so Vicon's numbers compare directly with
+the map's.
+
+**Obstacles in the map** (the newest snapshot, or add a snapshot's path):
+
+```bash
+ros2 run hopcopter_perception map_obstacles.py
+```
+
+For each obstacle: its x/y extent, centre and top height [m]. It also writes `<snapshot>.csv` next
+to the snapshot, with every cell's x, y and height. A box top the LiDAR can't see is not counted, so
+the centre leans toward the side that faces the robot; the extent is more reliable.
+
+**Objects in Vicon** (stop `hardware.launch.py` first: both read the same UDP port):
+
+```bash
+ros2 run hopcopter_perception vicon_objects.py
+ros2 run hopcopter_perception vicon_objects.py --seconds 10    # average longer
+```
+
+For every object Tracker streams: x, y, z [m]. That is the object's origin in Tracker (by default
+the centre of its markers), not its edges or exactly its top. "no packets" means Tracker isn't
+streaming to this computer.
+
+## 8. If something goes wrong
 
 | Problem | Fix |
 |---|---|
@@ -125,11 +151,11 @@ cd ~/hopcopter-bmp/ros2_ws
 colcon build --packages-up-to hopcopter_perception
 ```
 
-## 8. Still to do before flying
+## 9. Still to do before flying
 
 - [ ] Mount the LiDAR upside down (or tilted down). Upright, it can't see where it will land.
-- [ ] Measure the mount (Crazyflie centre to LiDAR origin) and set `xyz` in `hardware.yaml`. It is
-      still the 0.4 m placeholder, although `measured` is `true`.
+- [x] Measure the mount (Crazyflie centre to LiDAR origin) and set `xyz` in `hardware.yaml`: 0.12 m
+      (and `vicon.offset_xyz` -0.17 m), measured 2026-12-21.
 - [ ] Set `rpy_deg` to match the final mount.
 - [ ] Fix the `libusb` error, then build `crazyflie` and `ballistic_motion_planner`.
 - [ ] Apply the FAST-LIO patch (README, "Running on Hardware") in `~/ws_fastlio_original` and rebuild it.

@@ -14,10 +14,10 @@ frames:
   lio_lidar: hopcopter/lio_lidar  # the LiDAR's origin under FAST-LIO's body (the mapper's rays)
 
 # base_link -> livox_frame: where the Mid-360's origin sits on the robot [m], and its roll, pitch,
-# yaw [deg] (ZYX). The real robot carries it upright (D1); the sim's mount is upside down 0.4 m
-# above the base (roll 180). Placeholder values until measured.
+# yaw [deg] (ZYX). The real robot carries it upside down (roll 180, its IMU reads -1 g on z), like
+# the sim's; the sim's is 0.4 m above the base. z measured 2026-12-21; roll/pitch not yet checked.
 mount:
-  xyz: [0.0, 0.0, 0.4]
+  xyz: [0.0, 0.0, 0.12]   # measured 2026-12-21: the LiDAR 12 cm above the Crazyflie board
   rpy_deg: [180.0, 0.0, 0.0]
 
 # The Mid-360's IMU in the LiDAR's frame [m] (axes aligned with the LiDAR's). It is the negative of
@@ -37,5 +37,5 @@ vicon:
   port: 51001
   object: "hopcopter_larry"
   item_id: 0
-  offset_xyz: [0.0, 0.0, 0.0]
+  offset_xyz: [0.0, 0.0, -0.17]   # measured 2026-12-21: the Crazyflie board 17 cm below the Vicon markers
   offset_rpy_deg: [0.0, 0.0, 0.0]

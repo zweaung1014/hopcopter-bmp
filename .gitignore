@@ -39,3 +39,10 @@ env/
 .env
 *.env
 !.env.example
+
+# RL training/evaluation run outputs (rl-hopping branch)
+rl/runs/
+# cflib's log/param TOC cache (written when the cflib server connects from the repo root)
+cache/
+# Python bytecode
+__pycache__/

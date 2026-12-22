@@ -53,7 +53,7 @@ code is:
 | `ros2_ws/src/ballistic_motion_planner/` | C++ hopping-aware A* planner (`ballistic_planner_node`) |
 | `ros2_ws/src/hopcopter_msgs/` | `HopPlan` / `PlannedHop` messages: each planned hop's takeoff |
 | `ros2_ws/src/elevation_map_publisher/` | C++ publisher of the known 2.5D `/elevation_map` (`elevation_map_publisher_node`); the scenarios' maps in a header (`scenarios.hpp`) |
-| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check`. On the robot: `hopcopter_state`, `state_check`, `hardware.launch.py`, `config/{hardware.yaml,fast_lio_hw.yaml,mid360_hw.json}`, and `patches/` (FAST-LIO's) |
+| `ros2_ws/src/hopcopter_perception/` | The LiDAR pipeline: `lidar_sim_adapter`, `gz_truth_tf`, `lio_anchor`, `lidar_elevation_mapper`, FAST-LIO's config, the bridge YAML, `lidar_mapping.launch.py`, `mapper_check`. On the robot: `hopcopter_state`, `vicon_scan_deskew`, `state_check`, `hardware.launch.py`, `config/{hardware.yaml,fast_lio_hw.yaml,mid360_hw.json}`, and `patches/` (FAST-LIO's) |
 | `ros2_ws/src/hopping_robot/` | Python hop controller (`hopcopter`) + `JumpLib`/`RisLib`; `config/hopcopter_hw.yaml` (the robot's parameters) |
 | `ros2_ws/src/nlp_goal_interface/` | Python Claude-powered goal parser (`nlp_goal_node`) |
 | `ros2_ws/src/tf_transform_broadcast/` | Python TF broadcaster |
@@ -86,7 +86,8 @@ on the robot with `hopcopter_perception/patches/fast_lio_ros2_hopcopter.patch` a
 real robot it takes four terminals: `crazyflie_server` with `crazyflies_hw.yaml` and
 `teleop:=False`, `ros2 launch hopcopter_perception hardware.launch.py state:=vicon|lio
 map:=known|lidar`, and the planner and hopcopter with `--params-file` their `*_hw.yaml` (README,
-"Running on Hardware").
+"Running on Hardware"). `state:=` picks everything the robot relies on, the map included:
+`vicon` runs no FAST-LIO, `lio` uses no Vicon.
 Nothing starts moving
 until **Play** is pressed in the Gazebo GUI. A goal then goes in either by publishing
 `/goal_pose` directly or by running `nlp_goal_node`.
@@ -112,7 +113,9 @@ phantom cells, and `--shift 0.03` moves the lattice off the worlds' faces).
 `ros2 run hopcopter_perception state_check` checks `hopcopter_state`'s pieces offline (under a
 second, exits 1 on a failure): the LIO + IMU fusion on a simulated hopping flight (with and
 without FAST-LIO's velocity, the IMU unclipped and clipped at 8 g; the velocity at each apex and
-0.15 s after each liftoff) and the Vicon packet parser. Everything else is verified by running
+0.15 s after each liftoff), the Vicon packet parser, and scans placed on Vicon poses
+(`scan_deskew.hpp`: every point within 3 mm of its surface while the robot hops, against one pose
+per scan and a 5 ms clock error; the gap, wait and too-old guards). Everything else is verified by running
 the sim and inspecting the CSVs it writes (below).
 
 ### Analysis scripts (run from the repo root, not the workspace)
@@ -310,9 +313,17 @@ CHANGELOG.md the reasons for its parameters):
 - **On the robot** (`hardware.launch.py`, docs/hardware_plan.md):
   - livox_ros_driver2 (`/livox/lidar` CustomMsg, `/livox/imu` in g, `config/mid360_hw.json`);
     the mount's static TFs from `config/hardware.yaml` (`hopcopter/base_link` → `livox_frame` →
-    `hopcopter/livox_imu`, FAST-LIO's body); FAST-LIO with `config/fast_lio_hw.yaml` (Livox
-    CustomMsg, so it undistorts each scan; patched by `patches/`); the mapper on
-    `/cloud_registered_body`; `joy_node`.
+    `hopcopter/livox_imu`, FAST-LIO's body); `joy_node`; and, by `state:=`:
+    - `vicon` (Vicon only, no FAST-LIO): **`vicon_scan_deskew`** places each point of the raw
+      `/livox/lidar` on the Vicon pose (`/hopcopter/pose`) at its own time, interpolated, times
+      the mount (`include/hopcopter_perception/scan_deskew.hpp`), and publishes
+      `/hopcopter/cloud_world` in `world`; the mapper reads it with its rays from `livox_frame`.
+      A point at LiDAR time t uses the pose at t + `vicon.scan_time_offset` (both stamps are the
+      host's receive time); a scan across a Vicon gap over `vicon.scan_max_gap` (50 ms) is
+      dropped. Built only when `~/ws_livox` is sourced (it reads the Livox CustomMsg);
+    - `lio` (FAST-LIO only, no Vicon): FAST-LIO with `config/fast_lio_hw.yaml` (Livox
+      CustomMsg, so it undistorts each scan; patched by `patches/`), anchored by `gravity`; the
+      mapper on `/cloud_registered_body`.
   - **`hopcopter_state`** publishes `/hopcopter/odom` (the pose in the world, the twist in
     base_link axes: `/cf_0/odom`'s conventions), `/hopcopter/pose`, `/hopcopter/imu` (the
     Livox IMU in m/s² in base_link axes: `/cf_0/imu`'s) and TF `world → hopcopter/base_link`.
@@ -323,7 +334,8 @@ CHANGELOG.md the reasons for its parameters):
     IMU after each late pose), with the IMU's lever arm; silent once FAST-LIO is for 0.3 s.
   - **`lio_anchor`** has two more modes: `gravity` (up from the IMU at the hold, z = 0 at a
     floor plane fitted below the robot or `gravity.base_height` under the base, x along its
-    heading) and `none` (a hand-made map: ready at once). In `lio` mode the truth is Vicon's.
+    heading) and `none` (no anchor: ready at once; the hardware launch's `state:=vicon`). In `lio`
+    mode the truth is Gazebo's (the sim); the hardware launch no longer uses it.
     Every mode publishes the latched `/hopcopter/anchor_ready` that hopcopter's Start waits for.
 
 **4. `nlp_goal_node`** (`nlp_goal_interface/`) is a terminal REPL that calls the Anthropic

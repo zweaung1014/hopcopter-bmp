@@ -3,6 +3,11 @@
 How closely the LiDAR elevation map, built with `state:=vicon map:=lidar`, matches positions from
 Vicon. In this mode the map is built in Vicon's frame, so the two compare directly.
 
+> These runs placed the scans with FAST-LIO, anchored once to Vicon during the hold. Since
+> 2026-12-22, `state:=vicon map:=lidar` places them with the Vicon pose itself and runs no FAST-LIO
+> (`vicon_scan_deskew`; elevation_mapper_algorithm.md, section 1). With the robot held still, as
+> here, the two should give the same map.
+
 **Summary**
 - **Horizontal position: good.** The water tank lands within 3–6 cm of its Vicon centre, under one
   map cell (10 cm), also with the robot turned about 35°.

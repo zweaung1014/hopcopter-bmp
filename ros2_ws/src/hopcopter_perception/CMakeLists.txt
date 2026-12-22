@@ -71,6 +71,22 @@ target_link_libraries(mapper_check elevation_mapper_core elevation_map_publisher
 install(TARGETS lidar_elevation_mapper lidar_sim_adapter gz_truth_tf lio_anchor mapper_check
   hopcopter_state state_check
   DESTINATION lib/${PROJECT_NAME})
+
+# The robot's scans placed on the Vicon pose, for the LiDAR map on Vicon (state:=vicon
+# map:=lidar). It reads the Livox driver's CustomMsg, from the ~/ws_livox overlay (README): built
+# only when that is sourced, so the sim builds without it.
+find_package(livox_ros_driver2 QUIET)
+if(livox_ros_driver2_FOUND)
+  add_executable(vicon_scan_deskew src/vicon_scan_deskew.cpp)
+  target_include_directories(vicon_scan_deskew PRIVATE include)
+  target_link_libraries(vicon_scan_deskew Eigen3::Eigen)
+  ament_target_dependencies(vicon_scan_deskew
+    rclcpp sensor_msgs geometry_msgs tf2 tf2_ros tf2_eigen livox_ros_driver2)
+  install(TARGETS vicon_scan_deskew DESTINATION lib/${PROJECT_NAME})
+else()
+  message(WARNING "livox_ros_driver2 not found: vicon_scan_deskew is not built, and "
+    "hardware.launch.py state:=vicon map:=lidar will not start. Source ~/ws_livox/install first.")
+endif()
 install(PROGRAMS scripts/plot_elevation_map.py scripts/lio_report.py scripts/map_report.py
   scripts/vicon_objects.py scripts/map_obstacles.py
   DESTINATION lib/${PROJECT_NAME})

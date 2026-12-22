@@ -3,6 +3,27 @@
 ## [Unreleased]
 
 ### Added
+- **The LiDAR map on Vicon, without FAST-LIO** (`vicon_scan_deskew`, new node;
+  `hardware.launch.py state:=vicon map:=lidar`). `state:=` now picks everything the robot relies
+  on, the map included, so the Vicon runs that check the pipeline before FAST-LIO depend on Vicon
+  alone: before, this mode built the map on FAST-LIO anchored once to Vicon at the hold, and every
+  landing depended on FAST-LIO. Now FAST-LIO and its anchor don't run (`lio_anchor` is `none`,
+  ready at once); the node places each point of the raw `/livox/lidar` with the Vicon pose at the
+  point's own time, interpolated between the 100 Hz poses, times the mount
+  (`include/hopcopter_perception/scan_deskew.hpp`), on `/hopcopter/cloud_world`, which the mapper
+  reads with its rays from `livox_frame`. `state:=lio` is unchanged and uses no Vicon.
+  - Why per point: a scan spans 100 ms. In `state_check`'s simulated hopping, one pose per scan
+    puts points up to 41 cm from their surface; per point, 1.3 mm.
+  - `vicon.scan_time_offset` (`hardware.yaml`, 0): both stamps are the host's receive time, each
+    with its own latency, and a 5 ms error moves points by up to 4.5 cm in the same simulation.
+    Tuned by hand (docs/hardware_instructions.md, section 3b).
+  - A scan across a Vicon gap over `vicon.scan_max_gap` (50 ms) is dropped, not interpolated
+    across: `hopcopter_state` has logged gaps of 200 ms and more.
+  - It keeps the points FAST-LIO keeps (lines 0-3, no noise tag, 0.3 m or farther), all of them
+    rather than every 3rd.
+  - Built only when `~/ws_livox` is sourced (the Livox CustomMsg), so the sim builds without it.
+  - Lost: the FAST-LIO-against-Vicon log (`data/data_lio/`, stage H5), which needs both running.
+  - The `measured: true` guard now covers `map:=lidar` in either mode (the map uses the mount).
 - **The pipeline runs on the real robot** (branch `hardware`, docs/hardware_plan.md; README,
   "Running on Hardware"). The sim's values stay the code's defaults and the sim runs as before;
   the robot's are in `hopping_robot/config/hopcopter_hw.yaml`,

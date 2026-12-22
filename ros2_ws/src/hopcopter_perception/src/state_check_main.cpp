@@ -10,6 +10,9 @@
 //    velocity at every apex (what hopcopter decides from) and over the whole flight.
 // 2. The Vicon UDP parser (include/hopcopter_perception/vicon_udp.hpp): objects by name and by
 //    ItemID, the reference's rotation, a lost object, a malformed packet.
+// 3. Scans placed on Vicon poses (include/hopcopter_perception/scan_deskew.hpp, vicon_scan_deskew):
+//    a Mid-360 scanning a floor and a wall while the robot of 1 hops, against one pose per scan
+//    and a 5 ms clock error; gaps in the poses, poses that end inside a scan, a scan too old.
 // Exits 1 on a failure.
 #include <cmath>
 #include <cstdio>
@@ -21,6 +24,7 @@
 #include <Eigen/Geometry>
 
 #include "hopcopter_perception/lio_imu_fusion.hpp"
+#include "hopcopter_perception/scan_deskew.hpp"
 #include "hopcopter_perception/vicon_udp.hpp"
 
 using hopcopter_perception::FusionParams;
@@ -261,12 +265,174 @@ void check_vicon()
   check(parse_vicon(pkt.data(), pkt.size() - 10).empty(), "a truncated packet is rejected");
   check(!find_vicon(objs, "Nobody", 0), "a missing name is not found");
 }
+
+// 3. Scans placed on Vicon poses (scan_deskew.hpp): an upside-down Mid-360 0.12 m above the base,
+// scanning a floor (z = 0) and a wall (x = kWallX) for 100 ms per scan while the robot of fly()
+// hops, tilts and turns; Vicon's base poses at 100 Hz. Times carry a host-clock epoch (1.7e9 s),
+// as the real stamps do.
+constexpr double kWallX = 6.0;
+constexpr double kEpoch = 1.7e9;
+
+struct ScanPoint
+{
+  double t;           // [s] on the LiDAR's clock
+  Eigen::Vector3d p;  // in the LiDAR's frame
+  bool wall;
+};
+
+Eigen::Isometry3d mount_lidar()
+{
+  Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
+  T.translation() = Eigen::Vector3d(0.0, 0.0, 0.12);
+  T.linear() = Eigen::AngleAxisd(M_PI, Eigen::Vector3d::UnitX()).toRotationMatrix();
+  return T;
+}
+
+// The true base pose at t (the 1 kHz truth's position interpolated, attitude() exact).
+Eigen::Isometry3d true_base(const std::vector<Truth> & truth, double t)
+{
+  const size_t i = std::min(truth.size() - 2, static_cast<size_t>(t / 0.001));
+  const double u = (t - truth[i].t) / (truth[i + 1].t - truth[i].t);
+  Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
+  T.translation() = truth[i].p + u * (truth[i + 1].p - truth[i].p);
+  T.linear() = attitude(t).toRotationMatrix();
+  return T;
+}
+
+// One scan from ts to ts + 0.1 s, each ray cast from the true pose at its own time.
+std::vector<ScanPoint> scan(const std::vector<Truth> & truth, double ts, int n = 2000)
+{
+  const Eigen::Isometry3d M = mount_lidar();
+  std::vector<ScanPoint> out;
+  for (int k = 0; k < n; ++k) {
+    const double t = ts + 0.1 * k / n;
+    const double az = std::fmod(k * 2.39996323, 2.0 * M_PI);
+    const double el = (-7.0 + 59.0 * std::fmod(k * 0.6180339887, 1.0)) * M_PI / 180.0;
+    const Eigen::Vector3d d_l(std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el));
+    const Eigen::Isometry3d T = true_base(truth, t) * M;
+    const Eigen::Vector3d o = T.translation(), w = T.linear() * d_l;
+    double s = 1e9;
+    bool wall = false;
+    if (w.z() < -1e-6) {
+      s = -o.z() / w.z();
+    }
+    if (w.x() > 1e-6 && (kWallX - o.x()) / w.x() < s) {
+      s = (kWallX - o.x()) / w.x();
+      wall = true;
+    }
+    if (s < 0.3 || s > 8.0) {
+      continue;
+    }
+    out.push_back({kEpoch + t, T.inverse() * (o + s * w), wall});
+  }
+  return out;
+}
+
+void check_deskew()
+{
+  using hopcopter_perception::deskew;
+  using hopcopter_perception::DeskewParams;
+  using hopcopter_perception::DeskewStatus;
+  using hopcopter_perception::PoseBuffer;
+  std::printf("Scans placed on Vicon poses (100 Hz):\n");
+  const auto truth = fly(4.3);
+  const Eigen::Isometry3d M = mount_lidar();
+  auto fill = [&](PoseBuffer & b, double t_end, double gap_from = -1.0, double gap_to = -1.0) {
+      for (size_t i = 0; i < truth.size() && truth[i].t <= t_end + 1e-9; i += 10) {
+        if (truth[i].t > gap_from && truth[i].t < gap_to) {
+          continue;
+        }
+        b.add(kEpoch + truth[i].t, truth[i].p, attitude(truth[i].t));
+      }
+    };
+  PoseBuffer poses(100.0);
+  fill(poses, 4.3);
+
+  // Error of each placed point: its distance from the surface it was cast on.
+  auto err = [](const std::vector<ScanPoint> & sc, const std::vector<Eigen::Vector3d> & w) {
+      double mx = 0.0;
+      for (size_t k = 0; k < sc.size(); ++k) {
+        mx = std::max(mx, sc[k].wall ? std::abs(w[k].x() - kWallX) : std::abs(w[k].z()));
+      }
+      return mx;
+    };
+  double e_deskew = 0.0, e_one = 0.0, e_off = 0.0, e_still = 0.0;
+  int scans = 0;
+  long points = 0;
+  bool all_ok = true;
+  std::vector<Eigen::Vector3d> w;
+  for (double ts = 0.2; ts < 4.15; ts += 0.1) {
+    const auto sc = scan(truth, ts);
+    std::vector<double> times;
+    std::vector<Eigen::Vector3d> pts;
+    for (const auto & s : sc) {
+      times.push_back(s.t);
+      pts.push_back(s.p);
+    }
+    DeskewParams dp;
+    all_ok &= deskew(times, pts, poses, M, dp, w).status == DeskewStatus::kOk;
+    const double e = err(sc, w);
+    (ts < 1.0 ? e_still : e_deskew) = std::max(ts < 1.0 ? e_still : e_deskew, e);
+    // One pose for the whole scan, at its middle
+    const Eigen::Isometry3d T = poses.at(kEpoch + ts + 0.05) * M;
+    std::vector<Eigen::Vector3d> w1;
+    for (const auto & p : pts) {
+      w1.push_back(T * p);
+    }
+    if (ts >= 1.0) {
+      e_one = std::max(e_one, err(sc, w1));
+    }
+    // The LiDAR's clock taken 5 ms off
+    dp.time_offset = 0.005;
+    deskew(times, pts, poses, M, dp, w);
+    if (ts >= 1.0) {
+      e_off = std::max(e_off, err(sc, w));
+    }
+    ++scans;
+    points += static_cast<long>(sc.size());
+  }
+  std::printf("  %d scans, %ld points; worst point: held %.2f mm, hopping %.2f mm; one pose per scan "
+    "%.1f cm; clock 5 ms off %.1f cm\n", scans, points, 1e3 * e_still, 1e3 * e_deskew, 1e2 * e_one,
+    1e2 * e_off);
+  check(all_ok, "every scan placed");
+  check(e_still < 0.001 && e_deskew < 0.003, "each point within 3 mm of its surface while hopping");
+  check(e_one > 10.0 * e_deskew, "one pose per scan is at least 10x worse (the motion during a scan)");
+  check(e_off > e_deskew, "a 5 ms clock offset shows (time_offset matters)");
+
+  // The guards
+  const auto sc = scan(truth, 1.5);
+  std::vector<double> times;
+  std::vector<Eigen::Vector3d> pts;
+  for (const auto & s : sc) {
+    times.push_back(s.t);
+    pts.push_back(s.p);
+  }
+  DeskewParams dp;
+  PoseBuffer gap(100.0);
+  fill(gap, 4.3, 1.52, 1.58);  // 70 ms without a pose inside the scan
+  check(deskew(times, pts, gap, M, dp, w).status == DeskewStatus::kGap, "a 70 ms gap drops the scan");
+  dp.max_gap = 0.1;
+  check(deskew(times, pts, gap, M, dp, w).status == DeskewStatus::kOk, "... unless max_gap allows it");
+  dp.max_gap = 0.05;
+  PoseBuffer early(100.0);
+  fill(early, 1.55);
+  check(deskew(times, pts, early, M, dp, w).status == DeskewStatus::kWait,
+    "poses ending inside the scan: wait");
+  PoseBuffer kept(2.0);  // the poses from 2.3 s on
+  fill(kept, 4.3);
+  check(deskew(times, pts, kept, M, dp, w).status == DeskewStatus::kTooOld,
+    "a scan older than the poses kept is dropped");
+  check(deskew({}, {}, poses, M, dp, w).status == DeskewStatus::kEmpty, "an empty scan");
+  check(!poses.add(kEpoch + 1.0, Eigen::Vector3d::Zero(), Eigen::Quaterniond::Identity()),
+    "an out-of-order pose is ignored");
+}
 }  // namespace
 
 int main()
 {
   check_fusion();
   check_vicon();
+  check_deskew();
   std::printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
   return failures ? 1 : 0;
 }

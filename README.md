@@ -429,18 +429,23 @@ the hardware's values live in YAML files that the commands below load.
 
 **The robot's state** comes from `hopcopter_state`, which publishes `/hopcopter/odom`,
 `/hopcopter/pose` and `/hopcopter/imu` in place of Gazebo's `/cf_0/odom` and `/cf_0/imu`. One
-launch argument picks its source:
+launch argument, `state:=`, picks what the robot relies on, **the map included**: on Vicon,
+FAST-LIO does not run at all; on LIO, Vicon is not used.
 
 | `state:=` | `map:=` | What runs | Anchor (`world → camera_init`) |
 |---|---|---|---|
 | `vicon` | `known` | Vicon, a hand-made map (`scenario:=lab_flat`) | none needed (ready at once) |
-| `vicon` | `lidar` | Vicon, FAST-LIO and the LiDAR map | on the Vicon pose at the hold |
-| `lio` | `lidar` | FAST-LIO fused with the IMU, and the LiDAR map | gravity and the floor at the hold |
+| `vicon` | `lidar` | Vicon, and the LiDAR map with each point placed on the Vicon pose (`vicon_scan_deskew`) | none needed (ready at once) |
+| `lio` | `lidar` | FAST-LIO fused with the IMU, and the LiDAR map from FAST-LIO's scans | gravity and the floor at the hold |
+| `lio` | `known` | FAST-LIO fused with the IMU, a hand-made map | gravity and the floor at the hold |
+
+On Vicon, the map's scans need Vicon's clock lined up with the LiDAR's: `vicon.scan_time_offset`
+in `hardware.yaml` (docs/hardware_instructions.md, "Mapping on Vicon").
 
 **Once:**
 1. Measure the mount (base_link → Mid-360) and the Vicon rigid body's origin, and enter them in
    `ros2_ws/src/hopcopter_perception/config/hardware.yaml`. Set `measured: true`: the launch
-   refuses FAST-LIO (`map:=lidar` or `state:=lio`) until then.
+   refuses the LiDAR map and the LIO state (`map:=lidar` or `state:=lio`) until then.
 2. Set the robot's radio URI in `ros2_ws/src/crazyswarm2/crazyflie/config/crazyflies_hw.yaml`,
    and the host and LiDAR IPs in `hopcopter_perception/config/mid360_hw.json` if they differ
    from 192.168.1.5 and 192.168.1.175.

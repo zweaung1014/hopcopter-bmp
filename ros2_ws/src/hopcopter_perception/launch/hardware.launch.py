@@ -2,19 +2,26 @@
 
     ros2 launch hopcopter_perception hardware.launch.py state:=vicon map:=known
 
+state:= picks everything the robot relies on, the map included:
+  state:=vicon  Vicon only. The state from Vicon, and with map:=lidar the Mid-360's scans placed
+                on the Vicon pose (vicon_scan_deskew). FAST-LIO does not run.
+  state:=lio    FAST-LIO only. The state from FAST-LIO fused with the IMU, the map from FAST-LIO's
+                scans, both anchored by gravity and the floor. Vicon is not used.
+
 Starts, from config/hardware.yaml (the robot's measured geometry):
   - livox_ros_driver2 (config/mid360_hw.json): /livox/lidar (CustomMsg) and /livox/imu (in g);
-  - the mount's static TF: base_link -> livox_frame -> the Mid-360's IMU (and, under FAST-LIO's
-    body, the LiDAR's origin, which the mapper casts its rays from);
+  - the mount's static TF: base_link -> livox_frame -> the Mid-360's IMU (and, with state:=lio,
+    the LiDAR's origin under FAST-LIO's body, which the mapper casts its rays from there);
   - hopcopter_state: /hopcopter/odom, /hopcopter/pose, /hopcopter/imu, TF world -> base_link,
     from Vicon (state:=vicon) or from FAST-LIO and the IMU (state:=lio);
-  - FAST-LIO (config/fast_lio_hw.yaml), when the LiDAR map or the LIO state needs it;
-  - lio_anchor: the world -> camera_init anchor, taken while the robot is held still, and the
-    latched /hopcopter/anchor_ready that hopcopter waits for before it lets the operator start.
-    On Vicon it anchors FAST-LIO on the Vicon pose; on LIO by gravity and the floor; with
-    state:=vicon map:=known there is nothing to anchor and it is ready at once;
-  - the map: lidar_elevation_mapper on /cloud_registered_body (map:=lidar), or a hand-made
-    scenario on /elevation_map (map:=known);
+  - FAST-LIO (config/fast_lio_hw.yaml), with state:=lio;
+  - lio_anchor: the latched /hopcopter/anchor_ready that hopcopter waits for before it lets the
+    operator start. With state:=lio, first the world -> camera_init anchor by gravity and the
+    floor, taken while the robot is held still; with state:=vicon there is nothing to anchor
+    (Vicon's frame is the world) and it is ready at once;
+  - the map (map:=lidar): lidar_elevation_mapper on /hopcopter/cloud_world, the scans that
+    vicon_scan_deskew places on the Vicon pose (state:=vicon), or on FAST-LIO's
+    /cloud_registered_body (state:=lio). map:=known: a hand-made scenario on /elevation_map;
   - joy_node (/joy, 20 Hz): hopcopter's Start (Circle) and emergency stop (Cross).
 The planner and hopcopter run in their own terminals, with their hardware parameter files
 (README, "Running on hardware").
@@ -67,13 +74,14 @@ def _pipeline(context):
     with open(arg('robot_config')) as f:
         cfg = yaml.safe_load(f)
     frames, mount, vicon = cfg['frames'], cfg['mount'], cfg['vicon']
-    need_lio = map_mode == 'lidar' or state == 'lio'
+    # state:=vicon relies on Vicon alone, state:=lio on FAST-LIO alone (the map included)
+    need_lio = state == 'lio'
     actions = []
     if not cfg.get('measured', False):
-        if need_lio:
+        if need_lio or map_mode == 'lidar':
             raise RuntimeError(
-                f"{arg('robot_config')}: measured is false. FAST-LIO (map:=lidar or state:=lio) "
-                "needs the real mount: measure base_link -> livox_frame and set measured: true "
+                f"{arg('robot_config')}: measured is false. The LiDAR map and the LIO state need "
+                "the real mount: measure base_link -> livox_frame and set measured: true "
                 "(docs/hardware_plan.md, stage H0)")
         actions.append(LogInfo(msg='WARNING: config/hardware.yaml is not measured yet: '
                                    '/hopcopter/imu is rotated by a placeholder mount'))
@@ -122,10 +130,8 @@ def _pipeline(context):
     if state == 'lio':
         anchor.update({'mode': 'gravity', 'imu_frame': frames['imu'], 'base_frame': frames['base'],
                        'imu_topic': '/livox/imu', 'gravity.floor': arg('gravity_floor')})
-    elif map_mode == 'lidar':
-        # FAST-LIO anchored on the Vicon pose of its IMU (hopcopter_state's TF and the mount)
-        anchor.update({'mode': 'lio', 'truth_imu_frame': frames['imu'], 'truth_name': 'Vicon'})
     else:
+        # Vicon's frame is the world: nothing to anchor, ready at once
         anchor.update({'mode': 'none'})
     actions.append(Node(package='hopcopter_perception', executable='lio_anchor',
                         parameters=[anchor], output='screen'))
@@ -133,10 +139,23 @@ def _pipeline(context):
     # The map
     known = arg('known_scenario')
     if map_mode == 'lidar':
+        if state == 'vicon':
+            # The raw scans, each point placed on the Vicon pose at its own time
+            actions.append(Node(
+                package='hopcopter_perception', executable='vicon_scan_deskew', output='screen',
+                parameters=[{'scan_topic': '/livox/lidar', 'pose_topic': '/hopcopter/pose',
+                             'out_topic': '/hopcopter/cloud_world',
+                             'world_frame': frames['world'], 'base_frame': frames['base'],
+                             'lidar_frame': frames['lidar'],
+                             'time_offset': float(vicon.get('scan_time_offset', 0.0)),
+                             'max_gap': float(vicon.get('scan_max_gap', 0.05))}]))
+            cloud, sensor = '/hopcopter/cloud_world', frames['lidar']
+        else:
+            cloud, sensor = '/cloud_registered_body', frames['lio_lidar']
         actions.append(Node(
             package='hopcopter_perception', executable='lidar_elevation_mapper', output='screen',
-            parameters=[{'cloud_topic': '/cloud_registered_body',
-                         'sensor_frame': frames['lio_lidar'], 'map_frame': frames['world'],
+            parameters=[{'cloud_topic': cloud,
+                         'sensor_frame': sensor, 'map_frame': frames['world'],
                          'map.size_x': float(arg('map_size_x')),
                          'map.size_y': float(arg('map_size_y')),
                          'map.origin_x': float(arg('map_origin_x')),
@@ -155,10 +174,12 @@ def _pipeline(context):
     if flag('joy'):
         actions.append(Node(package='joy', executable='joy_node', output='screen',
                             parameters=[{'autorepeat_rate': 20.0, 'deadzone': 0.05}]))
-    actions.append(LogInfo(msg=f'Hardware pipeline: state from {state}, '
-                               + ('the LiDAR map' if map_mode == 'lidar'
+    source = 'Vicon' if state == 'vicon' else 'FAST-LIO'
+    actions.append(LogInfo(msg=f'Hardware pipeline on {source} only: the state, and '
+                               + (f'the LiDAR map placed on {source}' if map_mode == 'lidar'
                                   else f"the {arg('scenario')} map")
-                               + '. Hold the robot still until lio_anchor says Ready.'))
+                               + ('. Hold the robot still until lio_anchor says Ready.'
+                                  if need_lio else '.')))
     return actions
 
 

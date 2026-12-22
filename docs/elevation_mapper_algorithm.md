@@ -23,29 +23,44 @@ code is our own.
   over it.
 - **Foot contacts** override the LiDAR. The first contact also fills a 0.6 m disk around the
   robot, the area the LiDAR can't see.
-- **In `state:=vicon map:=lidar`, FAST-LIO's pose places each scan.** Vicon is used once, during
-  the hold, to anchor FAST-LIO's frame in the world.
+- **`state:=` decides what places the scans.** On Vicon, each point is placed with the Vicon
+  pose at its own time, and FAST-LIO doesn't run. On LIO, FAST-LIO places them. The algorithm is
+  the same either way.
 
 ## 1. Where the points and the pose come from
 
 ![The pipeline](figures/elevation_mapper_algorithm/pipeline.png)
 
-On the robot, `hardware.launch.py` starts the mapper on `/cloud_registered_body`. That topic is
-FAST-LIO's copy of each Mid-360 scan, corrected for the robot's motion during the scan, in
-FAST-LIO's `body` frame (the LiDAR's IMU).
+The mapper needs two things for each scan: the points in the world, and where the LiDAR was (the
+rays' origin). `state:=` decides where both come from, so the map relies on the same source as
+the rest of the robot.
 
-For each cloud, the node looks up two transforms in TF at the cloud's timestamp:
+A Mid-360 scan takes 0.1 s, and a hopping robot moves and turns a lot in that time. So each point
+has to be placed with the pose at the moment that point was measured, not one pose for the whole
+scan. In `state_check`'s simulated hopping, one pose per scan puts points up to 41 cm off; one
+pose per point, 1.3 mm.
 
-| Lookup | Chain | Used for |
-|---|---|---|
-| world ← `body` | `world → camera_init` (lio_anchor, static) → `body` (FAST-LIO, live) | moves the points into the world |
-| world ← `hopcopter/lio_lidar` | the above, then a static offset `body → lio_lidar` (−`imu_in_lidar`) | where the rays start: the LiDAR's origin |
+**On Vicon (`state:=vicon`), FAST-LIO doesn't run.** `vicon_scan_deskew` reads the raw scan
+(`/livox/lidar`), in which every point carries its own time. For each point it takes the robot's
+Vicon pose at that time, interpolated between the two nearest Vicon frames (100 Hz), adds the
+mount, and moves the point into the world. It publishes the result on `/hopcopter/cloud_world`.
+The mapper reads that, with its rays starting at `livox_frame` (the Vicon pose plus the mount).
+Two details:
+- The LiDAR's and Vicon's timestamps both come from the laptop's clock, but each arrives with its
+  own delay. `vicon.scan_time_offset` lines them up; a 5 ms error moves points by up to about
+  4.5 cm while hopping.
+- A scan during a Vicon gap over 50 ms is dropped rather than guessed.
 
-`lio_anchor` publishes `world → camera_init` once, during the hold:
-T(world ← IMU, from Vicon) · T(camera_init ← IMU, from FAST-LIO)⁻¹. After that, only FAST-LIO
-moves the scans. The Vicon pose that `hopcopter_state` keeps publishing is what hopcopter flies
-on, but the mapper doesn't use it directly. This is also how the tilt of the Tracker object ends
-up in the map (elevation_map_accuracy.md, section 2): the anchor copies Vicon's idea of "level".
+**On LIO (`state:=lio`), Vicon isn't used.** The mapper reads `/cloud_registered_body`: FAST-LIO's
+copy of each scan, already corrected for the motion during the scan, in FAST-LIO's `body` frame
+(the LiDAR's IMU). It looks up world ← `body` in TF at the scan's time: `lio_anchor`'s
+`world → camera_init`, set once during the hold from gravity and the floor, then FAST-LIO's
+`camera_init → body`. The rays start at `hopcopter/lio_lidar`, the LiDAR's origin under `body`.
+
+Before 2026-12-22, `state:=vicon map:=lidar` used the FAST-LIO path, anchored once to Vicon during
+the hold. The runs in elevation_map_accuracy.md were made that way. That is how the Tracker
+object's tilt got into those maps: the anchor copied Vicon's idea of "level". On Vicon it still
+does, now through every pose.
 
 The node keeps up to 30 clouds in a queue and processes them every 10 ms. A cloud waits up to 1 s
 for its TF and is then dropped. It publishes the map at 2 Hz and writes
@@ -220,8 +235,8 @@ publish).
   rays passing above them, so they are confirmed. The inside is never hit, so it stays unseen.
 - **The wall cells read the highest hit**, because a higher hit always replaces. That is the
   height of the highest part of the wall the LiDAR reached, not a mean over the wall.
-- **The floor tilt is not the mapper's doing.** Every point is placed with the anchored pose, so
-  a 1.5° error in the anchor's "level" tilts the whole map. The mapper adds 1.3 cm or less of
+- **The floor tilt is not the mapper's doing.** Every point is placed with a pose whose "level"
+  came from Vicon's Tracker object, so a 1.5° error there tilts the whole map. The mapper adds 1.3 cm or less of
   noise per hit and fuses many hits per cell.
 
 ## 9. Comparison to existing mappers
@@ -325,8 +340,8 @@ We also find and fix our own bugs. The face and edge problems of section 5 were 
   semantics: `elevation_mapping_cupy`;
 - the robot has to hop under things: a 3D map such as OctoMap.
 
-**A cheap test, if you want one:** record a rosbag of `/cloud_registered_body` and TF from one
-of the Vicon runs. Then run `elevation_mapping_cupy` (the Humble fork) on it and compare its map
+**A cheap test, if you want one:** record a rosbag of the scans the mapper reads
+(`/hopcopter/cloud_world` on Vicon, `/cloud_registered_body` on LIO) and TF from one run. Then run `elevation_mapping_cupy` (the Humble fork) on it and compare its map
 with our snapshot of the same data: the tank's position, the floor, the edges. Most of the
 effort would be setting up Docker and CUDA.
 

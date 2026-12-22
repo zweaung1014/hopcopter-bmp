@@ -236,6 +236,10 @@ launch keeps (0, 0, 0.4) m, rolled 180°.
 ### 4. The mapper on hardware
 
 No change to the algorithm. Its parameters in the hardware launch:
+- Since 2026-12-22, `state:=` also picks the map's pose. With `state:=vicon` FAST-LIO does not
+  run: `vicon_scan_deskew` places each point of the raw `/livox/lidar` on the Vicon pose at its
+  own time, and the mapper reads `/hopcopter/cloud_world` (in `world`, rays from `livox_frame`).
+  The rest of this section is the `state:=lio` path.
 - `cloud_topic:=/cloud_registered_body`. The cloud is in `body`, so the transform is
   `world → camera_init → body` at the scan's end stamp, the same chain as the sim's `lio` mode.
 - `map.size_x/size_y/origin_x/origin_y` from parameters: the lab's extent, for example
@@ -329,7 +333,7 @@ calibration is done once on the final robot. Flipping the sensor in place barely
 | H2 | Bench, propellers off then tethered: command path, thrust levels, firmware params, gc, ext_pose, Start, emergency stop, watchdog, the zero-thrust tick (D9) | every stop path cuts the motors; the measured idle and push thrust go into the YAMLs |
 | H3 | Hop in place on Vicon and the known map, tethered at first: warm-up hops only. Recalibrate (`calibrate_hops.py`, adapted to the hardware CSV: no motor PWMs, no `/cf_1/pose`) | apex within ±5 cm of `desired_rel_z` over 20 hops; landing prediction median < 2 cm |
 | H4 | Steered hops and goals on the known map, on Vicon; refit k2 and η (stage 4's method). Then `face_waypoint` | the Test 1/2 criteria of [next_steps_after_stage4.md](next_steps_after_stage4.md): no hold, miss ≤ 0.35 m, tilt ≤ 20° |
-| H5 | Remount the LiDAR (D1). FAST-LIO's hardware config, the `vicon` anchor and the mapper, first on bags of the robot carried by hand, then live; then goals on the LiDAR map, still on Vicon state: flat, a 0.2 m box, a 0.4 m wall | FAST-LIO against Vicon: RMSE ≤ 5 cm, attitude ≤ 1°, no jumps at touchdowns. Map against tape-measured boxes: heights ±3 cm, edges within one cell. Goals: the H4 criteria |
+| H5 | Remount the LiDAR (D1). FAST-LIO's hardware config, the `vicon` anchor and the mapper, first on bags of the robot carried by hand, then live; then goals on the LiDAR map, still on Vicon state: flat, a 0.2 m box, a 0.4 m wall | FAST-LIO against Vicon: RMSE ≤ 5 cm, attitude ≤ 1°, no jumps at touchdowns. Map against tape-measured boxes: heights ±3 cm, edges within one cell. Goals: the H4 criteria (2026-12-22: on Vicon state the map now comes from `vicon_scan_deskew`, not FAST-LIO, and no mode runs FAST-LIO and Vicon together, so FAST-LIO against Vicon needs an opt-in first) |
 | H6 | `hopcopter_state` in `lio` mode and the `gravity` anchor. Hop in place on LIO with Vicon logged as the reference, then goals | LIO-state velocity against Vicon's; the H3 and H4 criteria on LIO |
 | H7 | README "Running on hardware", CLAUDE.md, CHANGELOG | a run from fresh terminals using the README |
 

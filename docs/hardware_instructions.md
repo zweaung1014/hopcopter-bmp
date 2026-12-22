@@ -78,7 +78,7 @@ ros2 launch hopcopter_perception hardware.launch.py state:=vicon map:=lidar joy:
 - Check the Vicon stream: `ros2 topic hz /hopcopter/pose` should read about 100 Hz. A scan during
   a Vicon gap longer than 50 ms is dropped (`vicon.scan_max_gap`).
 - The map's level comes from Vicon alone, so fix the Tracker object's tilt first
-  (`vicon.offset_rpy_deg`, [elevation_map_accuracy.md](elevation_map_accuracy.md), "Still to do").
+  (`vicon.offset_rpy_deg`, [elevation_map_accuracy_2026-12-21.md](elevation_map_accuracy_2026-12-21.md), "Still to do").
 
 **Line up the clocks (once, and after changing the network or the computer).** The LiDAR's and
 Vicon's timestamps both come from this computer, but each arrives with its own delay. A point is

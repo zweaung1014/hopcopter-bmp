@@ -292,7 +292,7 @@ foot's height (σ 5 cm), in cells that have no height yet. The upside-down Mid-3
 floor right under the robot. Without the disk, the robot couldn't plan its first hop. Any real
 point replaces an assumed height.
 
-When the robot is only held, with hopcopter off (as in elevation_map_accuracy.md), there are no
+When the robot is only held, with hopcopter off (as in elevation_map_accuracy_2026-12-21.md), there are no
 contacts and no disk.
 
 ## 9. What gets published
@@ -330,7 +330,7 @@ Most of the error comes from where the points were placed:
 | The anchor's "level" from gravity | LIO | the whole map tilts with it |
 | Wall points: highest hit wins | both | a wall's cell reads the highest part of the wall the LiDAR reached |
 
-In elevation_map_accuracy.md the floor tilt came from the first row. Its runs used the older
+In elevation_map_accuracy_2026-12-21.md the floor tilt came from the first row. Its runs used the older
 path (FAST-LIO anchored once to Vicon during the hold), which copied the Tracker's "level" in
 the same way. With the robot held still, the new Vicon mode should give the same map.
 
